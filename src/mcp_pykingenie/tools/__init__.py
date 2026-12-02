@@ -11,6 +11,7 @@ from ._pykingenie import (
     load_octet_example,
     get_legends_table,
 )
+from ._dissociation import check_dissociation_fraction
 from ._plotting_xy import (
     get_xy_plot_configs,
     reset_xy_plot_configs,
@@ -42,6 +43,7 @@ __all__ = [
     "delete_experiment",
     "load_octet_example",
     "get_legends_table",
+    "check_dissociation_fraction",
     "get_xy_plot_configs",
     "reset_xy_plot_configs",
     "update_xy_plot_config",

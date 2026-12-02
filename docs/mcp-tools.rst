@@ -201,6 +201,8 @@ Fitting
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
      - Run kinetic fitting as an alternative to standalone steady-state fitting, keeping existing steady-state results. The tool handles PyKinGenie's required starting values internally. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
+   * - ``check_dissociation_fraction``
+     - After generating fitting datasets, measure the fraction of signal each curve loses during dissociation (median of the first and last 5 points). A dataset is ``pass`` when at least one curve loses more than ``threshold`` (default 0.05 = 5%) and ``warn`` otherwise, because k_off is then only an upper limit. No fit is needed.
    * - ``calc_leave_one_out_errors``
      - Calculate leave-one-out errors for fitted kinetic parameters. Run after ``run_kinetics_fitting``.
    * - ``get_leave_one_out_results``
