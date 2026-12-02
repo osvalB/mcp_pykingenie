@@ -197,6 +197,8 @@ Fitting
      - Description
    * - ``initiate_fitting_datasets``
      - Generate fitting datasets from a sample info JSON table. The table is checked row by row before the existing fits are reset; unselected rows and zero-concentration references are left out. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
+   * - ``check_inter_step_correction``
+     - After generating fitting datasets, compare the last measured association point and the first measured dissociation point of each trace. A dataset gets ``warn`` if any jump exceeds ``threshold`` times the absolute association endpoint (default ``0.05`` = 5%). Results include the endpoint values, jump sizes, and flags for each trace.
    * - ``run_steady_state_fitting``
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
@@ -211,6 +213,8 @@ Fitting
      - Retrieve kinetic and steady-state fitted parameters, labeled by fit type and dataset. Returns an empty list before fitting.
    * - ``get_correlation_matrices``
      - Retrieve the correlation matrix of the fitted parameters for each fitting dataset, for the latest ``kinetics`` (default) or ``steady_state`` fit. Correlations near ±1 mean two parameters trade off and cannot be determined separately.
+   * - ``check_parameter_bounds``
+     - Flag each dataset's latest ``kinetics`` (default) or ``steady_state`` fit by how close its parameters are to their fitting bounds (``threshold``, default 0.01 = 1% relative distance): ``error`` when a binding parameter (Kd, rate constants, sigma) is near a bound, ``warn`` when only another parameter (e.g. Smax, t0) is, ``pass`` otherwise.
    * - ``create_export_df``
      - Export raw or fitted association/dissociation trace points from generated fitting datasets as JSON records.
    * - ``get_export_availability``

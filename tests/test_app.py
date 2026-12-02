@@ -902,6 +902,92 @@ async def test_get_correlation_matrices_returns_both_fit_types():
 
 
 @pytest.mark.asyncio
+async def test_check_parameter_bounds_flags_real_fits_of_both_types():
+    """Testing bounds are kept per fit type and the Kd at its lower bound is an error."""
+    with pytest.raises(ValueError, match="kind must be"):
+        pykingenie_tools.check_parameter_bounds("equilibrium")
+    with pytest.raises(ValueError, match="threshold must be"):
+        pykingenie_tools.check_parameter_bounds(threshold=0)
+    with pytest.raises(RuntimeError, match="initiate_fitting_datasets"):
+        pykingenie_tools.check_parameter_bounds()
+
+    _load_example_and_selected_fitting()
+    with pytest.raises(RuntimeError, match="run_kinetics_fitting"):
+        pykingenie_tools.check_parameter_bounds()
+
+    await pykingenie_tools.run_kinetics_fitting()
+    with pytest.raises(RuntimeError, match="run_steady_state_fitting"):
+        pykingenie_tools.check_parameter_bounds("steady_state")
+    await pykingenie_tools.run_steady_state_fitting()
+
+    kinetics = pykingenie_tools.check_parameter_bounds()
+    steady_state = pykingenie_tools.check_parameter_bounds("steady_state")
+    json.dumps(kinetics + steady_state, allow_nan=False)
+
+    # The steady-state fit ran last, yet the kinetic bounds are still reported.
+    assert [p["Parameter"] for p in kinetics[0]["Parameters"]][:2] == ["Kd [µM]", "k_off [1/s]"]
+    assert [p["Parameter"] for p in steady_state[0]["Parameters"]] == ["Kd [µM]", "Smax 1"]
+
+    # In the example kinetic fit Kd reaches its lower bound.
+    kd = kinetics[0]["Parameters"][0]
+    assert kd["Binding"] and kd["Near bound"] == "lower"
+    assert kinetics[0]["Flag"] == "error"
+    assert steady_state[0]["Flag"] == "pass"
+
+
+@pytest.mark.asyncio
+async def test_check_parameter_bounds_passes_aligned_reference_subtracted_fits():
+    """Testing every fit of the Octet example passes once aligned and H1-subtracted, via MCP calls."""
+    async with Client(mcp) as client:
+        await client.call_tool("load_octet_example", {})
+        result = await client.call_tool("align_association", {"experiment_id": "Example Experiment"})
+        assert "Association phase aligned" in _result_data(result)
+        result = await client.call_tool("subtract_reference", {"reference_sensor": "H1"})
+        assert "Reference sensor" in _result_data(result)
+        await client.call_tool("initiate_fitting_datasets", {})
+        await client.call_tool("run_kinetics_fitting", {})
+        await client.call_tool("run_steady_state_fitting", {})
+
+        for kind in ("kinetics", "steady_state"):
+            result = await client.call_tool("check_parameter_bounds", {"kind": kind, "threshold": 0.01})
+            assert not result.is_error
+            records = _result_data(result)
+            assert {r["Dataset"] for r in records} == set(pykingenie_tools.PY_KINETICS.fittings_names)
+            assert len(records) == 6
+            for record in records:
+                assert record["Flag"] == "pass", record
+                assert all(p["Near bound"] is None for p in record["Parameters"])
+                kd = record["Parameters"][0]
+                assert kd["Parameter"] == "Kd [µM]" and kd["Binding"]
+                assert kd["Lower bound"] < kd["Value"] < kd["Upper bound"]
+
+
+def test_check_parameter_bounds_flags_by_parameter_type(monkeypatch):
+    """Testing binding parameters near a bound give errors and other parameters warnings."""
+    def fitting(*rows):
+        return SimpleNamespace(mcp_parameter_bounds={"kinetics": list(rows)})
+
+    fittings = {
+        "pass": fitting(("Kd [µM]", 1.0, 0.1, 10.0), ("Smax 1", 2.0, 1.0, 100.0)),
+        "warn": fitting(("Kd [µM]", 1.0, 0.1, 10.0), ("Smax 1", 99.5, 1.0, 100.0)),
+        "error": fitting(("k_off [1/s]", 0.1005, 0.1, 1.0), ("t0 1", 0.0, 0.0, 0.1)),
+        "unfitted": SimpleNamespace(),
+    }
+    analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
+    monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
+
+    results = pykingenie_tools.check_parameter_bounds()
+    assert [(r["Dataset"], r["Flag"]) for r in results] == [("pass", "pass"), ("warn", "warn"), ("error", "error")]
+    assert [p["Near bound"] for p in results[1]["Parameters"]] == [None, "upper"]
+    assert [p["Near bound"] for p in results[2]["Parameters"]] == ["lower", "lower"]
+
+    # At 0.1%, Smax and k_off (0.5% from their bounds) are no longer near them;
+    # t0 sits exactly at its bound of 0.
+    strict = {r["Dataset"]: r["Flag"] for r in pykingenie_tools.check_parameter_bounds(threshold=0.001)}
+    assert strict == {"pass": "pass", "warn": "pass", "error": "warn"}
+
+
+@pytest.mark.asyncio
 async def test_export_tools_return_datasets_and_fitted_curves():
     """Testing export tools report and return each kind of fitting data."""
     assert export_tools.get_export_availability() == {
@@ -960,6 +1046,58 @@ def _fake_fitting(**changes):
 def _use_fake_fittings(monkeypatch, **fittings):
     analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
     monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
+
+
+def test_check_inter_step_correction_flags_each_trace_and_dataset(monkeypatch):
+    check = pykingenie_tools.check_inter_step_correction
+    with pytest.raises(ToolError, match="initiate_fitting_datasets"):
+        check()
+    for invalid in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ToolError, match="threshold"):
+            check(threshold=invalid)
+
+    _use_fake_fittings(
+        monkeypatch,
+        mixed=_fake_fitting(assoc_lst=[[10, 1.0], [-200, -100]], disso_lst=[[1.05, 5], [-90, -200]]),
+        zero=_fake_fitting(assoc_lst=[[0.0], [0.0]], disso_lst=[[0.0], [0.01]]),
+        missing=_fake_fitting(assoc_lst=[[1.0], [np.nan]], disso_lst=[[], [2.0]]),
+    )
+    mixed, zero, missing = check()
+    assert [row["Flag"] for row in (mixed, zero, missing)] == ["warn", "warn", "not_evaluated"]
+    assert [trace["Flag"] for trace in mixed["Traces"]] == ["pass", "warn"]
+    assert mixed["Traces"][1] == {
+        "Trace": 2, "Association end": -100.0, "Dissociation start": -90.0,
+        "Jump": 10.0, "Relative jump": 0.1, "Flag": "warn",
+    }
+    assert [trace["Flag"] for trace in zero["Traces"]] == ["pass", "warn"]
+    assert all(trace["Relative jump"] is None for trace in zero["Traces"])
+    assert missing["Traces"][0]["Dissociation start"] is None
+    assert missing["Traces"][1]["Association end"] is None
+    assert check(threshold=0.11)[0]["Flag"] == "pass"
+    assert check(threshold=0)[0]["Traces"][0]["Flag"] == "warn"
+    json.dumps([mixed, zero, missing], allow_nan=False)
+
+
+@pytest.mark.asyncio
+async def test_check_inter_step_correction_mcp_uses_measured_endpoints_before_fitting():
+    pykingenie_tools.load_octet_example()
+    pykingenie_tools.initiate_fitting_datasets(trim_time=5)
+
+    async with Client(mcp) as client:
+        result = await client.call_tool("check_inter_step_correction", {"threshold": 0.1})
+    assert not result.is_error, result.content
+    rows = _result_data(result)
+
+    analyzer = pykingenie_tools.PY_KINETICS
+    assert [row["Dataset"] for row in rows] == analyzer.fittings_names
+    for row in rows:
+        fit = analyzer.fittings[row["Dataset"]]
+        assert len(row["Traces"]) == len(fit.assoc_lst)
+        for trace, association, dissociation in zip(row["Traces"], fit.assoc_lst, fit.disso_lst, strict=True):
+            assert trace["Association end"] == association[-1]
+            assert trace["Dissociation start"] == dissociation[0]
+            assert trace["Flag"] == ("warn" if abs(dissociation[0] - association[-1]) > 0.1 * abs(association[-1]) else "pass")
+        assert fit.signal_assoc_fit is None
 
 
 def test_export_data_labels_traces_and_skips_missing_curves(monkeypatch):

@@ -12,6 +12,7 @@ from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
+from itertools import zip_longest
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -44,6 +45,11 @@ FIT_RESULT_FIELDS = {
 }
 
 CORRELATION_KINDS = {"kinetics", "steady_state"}
+
+# Parameters that describe binding (affinities, rate constants, cooperativity).
+# Others (Smax, Rmax, S0, t0, Ktr, fraction_site1, signal ratio) describe the
+# surface or the signal.
+BINDING_PARAMETER_PREFIXES = ("Kd", "k_off", "k_on", "k_c", "k_rev", "k_a", "k_d", "sigma")
 
 
 def resolve_experiment_name(experiment_id: str) -> str | None:
@@ -97,6 +103,38 @@ def keep_fit_results(family: str):
             if PY_KINETICS.fittings.get(name) is fitting:
                 for field, value in values.items():
                     setattr(fitting, field, value)
+
+
+def record_parameter_bounds(kind: str) -> None:
+    """
+    Keep each dataset's fitted values and bounds of its latest fit of one kind.
+
+    Both fit kinds write their values and bounds to the same PyKinGenie
+    fields, so they are copied after each fit, before a fit of the other kind
+    replaces them. Datasets whose active fit is of the other kind (e.g. a
+    failed fit) keep their previous record.
+
+    Parameters
+    ----------
+    kind : str
+        ``'kinetics'`` or ``'steady_state'``.
+    """
+    corr_field = "fit_params_ss_correlation" if kind == "steady_state" else "fit_params_kinetics_correlation"
+    for fitting in PY_KINETICS.fittings.values():
+        is_steady_state = str(getattr(fitting, "fit_model", "")).startswith("steady_state")
+        if is_steady_state != (kind == "steady_state") or getattr(fitting, "params", None) is None:
+            continue
+        values = np.asarray(fitting.params, dtype=float).ravel()
+        corr = getattr(fitting, corr_field, None)
+        if corr is not None and len(corr.columns) == len(values):
+            labels = [str(label) for label in corr.columns]
+        else:
+            labels = [f"Parameter {i + 1}" for i in range(len(values))]
+        low = np.asarray(fitting.low_bounds, dtype=float).ravel().tolist()
+        high = np.asarray(fitting.high_bounds, dtype=float).ravel().tolist()
+        records = getattr(fitting, "mcp_parameter_bounds", {})
+        records[kind] = list(zip(labels, values.tolist(), low, high))
+        fitting.mcp_parameter_bounds = records
 
 
 def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
@@ -1287,6 +1325,78 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
 
 
 @mcp.tool()
+def check_inter_step_correction(threshold: float = 0.05) -> list[dict[str, Any]]:
+    """
+    Check for signal jumps from association to dissociation in fitting datasets.
+
+    Run after ``initiate_fitting_datasets``. For each trace, compare the last
+    measured association signal with the first measured dissociation signal,
+    including points excluded from fitting by ``trim_time``. Flag the trace
+    ``'warn'`` when the absolute jump exceeds ``threshold * abs(association_end)``
+    and ``'pass'`` otherwise. A nonzero jump from a zero association endpoint
+    always warns. Missing or non-finite endpoints are ``'not_evaluated'``.
+
+    Parameters
+    ----------
+    threshold : float
+        Finite, nonnegative fraction of the absolute association endpoint.
+        Default 0.05 (5%).
+
+    Returns
+    -------
+    list of dict
+        One record per dataset with ``Dataset``, ``Flag`` and ``Traces``.
+        The dataset warns if any trace warns and passes if all evaluated traces
+        pass. With no evaluable traces, it is ``'not_evaluated'``. Each trace
+        reports its 1-based index, endpoints, absolute and relative jumps,
+        and flag. The relative jump is null when the association endpoint is
+        zero or the jump cannot be evaluated.
+    """
+    if not math.isfinite(threshold) or threshold < 0:
+        raise ToolError("threshold must be a finite, nonnegative fraction (0.05 means 5%).")
+    if not PY_KINETICS.fittings_names:
+        raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets first.")
+
+    results = []
+    for dataset in PY_KINETICS.fittings_names:
+        fitting = PY_KINETICS.fittings[dataset]
+        dissociation_traces = getattr(fitting, "disso_lst", None)
+        if dissociation_traces is None:
+            dissociation_traces = []
+
+        traces = []
+        for index, (association, dissociation) in enumerate(
+            zip_longest(fitting.assoc_lst, dissociation_traces), start=1
+        ):
+            association_end = float(association[-1]) if association is not None and len(association) else math.nan
+            dissociation_start = float(dissociation[0]) if dissociation is not None and len(dissociation) else math.nan
+            flag = "not_evaluated"
+            jump = relative_jump = math.nan
+            if math.isfinite(association_end) and math.isfinite(dissociation_start):
+                jump = abs(dissociation_start - association_end)
+                if association_end != 0:
+                    relative_jump = jump / abs(association_end)
+                tolerance = threshold * abs(association_end)
+                # Compare against the inclusive limits so, for example, 1.05 is within 5% of 1.0.
+                within_threshold = association_end - tolerance <= dissociation_start <= association_end + tolerance
+                flag = "pass" if within_threshold else "warn"
+            traces.append({
+                "Trace": index,
+                "Association end": finite_or_none(association_end),
+                "Dissociation start": finite_or_none(dissociation_start),
+                "Jump": finite_or_none(jump),
+                "Relative jump": finite_or_none(relative_jump),
+                "Flag": flag,
+            })
+
+        flags = {trace["Flag"] for trace in traces}
+        dataset_flag = "warn" if "warn" in flags else "pass" if "pass" in flags else "not_evaluated"
+        results.append({"Dataset": dataset, "Flag": dataset_flag, "Traces": traces})
+
+    return results
+
+
+@mcp.tool()
 async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
                                    fit_sigma: bool = False) -> str:
     """
@@ -1317,11 +1427,14 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
             f"Valid models: {valid_models}."
         )
 
-    with keep_fit_results("kinetics"):
-        PY_KINETICS.submit_steady_state_fitting(
-            fitting_model=steady_state_model,
-            fit_sigma=fit_sigma,
-        )
+    try:
+        with keep_fit_results("kinetics"):
+            PY_KINETICS.submit_steady_state_fitting(
+                fitting_model=steady_state_model,
+                fit_sigma=fit_sigma,
+            )
+    finally:
+        record_parameter_bounds("steady_state")
 
     message = f"Steady-state fitting submitted with model: {steady_state_model}"
     if steady_state_model == "two_to_one":
@@ -1411,16 +1524,19 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
             fit_sigma=fit_sigma,
         )
 
-        PY_KINETICS.submit_kinetics_fitting(
-            fitting_model=fitting_model,
-            fitting_region=fitting_region,
-            shared_smax=linked_smax,
-            fit_sigma=fit_sigma,
-            Kd1_values=Kd1_values,
-            Kd2_values=Kd2_values,
-            fit_signal_ratio=fit_signal_ratio,
-            compute_k_obs=compute_k_obs,
-        )
+        try:
+            PY_KINETICS.submit_kinetics_fitting(
+                fitting_model=fitting_model,
+                fitting_region=fitting_region,
+                shared_smax=linked_smax,
+                fit_sigma=fit_sigma,
+                Kd1_values=Kd1_values,
+                Kd2_values=Kd2_values,
+                fit_signal_ratio=fit_signal_ratio,
+                compute_k_obs=compute_k_obs,
+            )
+        finally:
+            record_parameter_bounds("kinetics")
 
     # create output message, sigma only for two_to_one model, Kd1 and Kd2 only for two_to_one_heterogeneous_ligand model
 
@@ -1603,6 +1719,90 @@ def get_correlation_matrices(kind: str = "kinetics") -> dict[str, dict[str, Any]
         # The JSON round trip converts NaN to null and NumPy values to Python.
         split = json.loads(corr.to_json(orient="split", double_precision=15))
         results[dataset] = {"parameters": split["columns"], "matrix": split["data"]}
+    return results
+
+
+def near_bound(value: float, bound: float, threshold: float) -> bool:
+    """Whether value lies within ``threshold`` relative distance of a finite bound."""
+    if not (math.isfinite(value) and math.isfinite(bound)):
+        return False
+    return abs(value - bound) <= threshold * abs(bound)
+
+
+def finite_or_none(value: float) -> float | None:
+    return value if math.isfinite(value) else None
+
+
+@mcp.tool()
+def check_parameter_bounds(kind: str = "kinetics", threshold: float = 0.01) -> list[dict[str, Any]]:
+    """
+    Flag fits whose parameters ended up at a fitting bound, one result per fitting dataset.
+
+    A parameter is near a bound when ``|value - bound| <= threshold * |bound|``
+    (a bound of 0 is reached only by a value of exactly 0). The fit of a
+    dataset is flagged ``'error'`` when a binding parameter (Kd, k_off, k_on,
+    k_c, k_rev, k_a2, k_d2 or sigma) is near a bound: the fitter wanted a value
+    outside the allowed range, so the reported value is not an estimate. It is
+    flagged ``'warn'`` when only other parameters (e.g. Smax, Rmax, t0, Ktr,
+    fraction_site1) are near a bound, and ``'pass'`` otherwise. This tool never
+    runs a fit.
+
+    Parameters
+    ----------
+    kind : str
+        ``'kinetics'`` (default) for the latest kinetic fit, or ``'steady_state'``
+        for the latest steady-state fit.
+    threshold : float
+        Relative distance to a bound counted as near it. Default 0.01 (1%).
+
+    Returns
+    -------
+    list of dict
+        One record per fitted dataset with ``Dataset``, ``Fit type``, ``Flag``
+        (``'pass'``, ``'warn'`` or ``'error'``) and ``Parameters``: one entry per
+        fitted parameter with ``Parameter``, ``Value``, ``Lower bound``,
+        ``Upper bound``, ``Binding`` and ``Near bound`` (``'lower'``,
+        ``'upper'`` or null). Infinite bounds are returned as null.
+    """
+    if kind not in CORRELATION_KINDS:
+        raise ValueError(f"kind must be 'kinetics' or 'steady_state', got {kind!r}.")
+    if not (isinstance(threshold, (int, float)) and math.isfinite(threshold) and threshold > 0):
+        raise ValueError(f"threshold must be a positive number, got {threshold!r}.")
+
+    if not PY_KINETICS.fittings_names:
+        raise RuntimeError(
+            "No fitting datasets are available. Run initiate_fitting_datasets before checking parameter bounds."
+        )
+
+    results = []
+    for dataset in PY_KINETICS.fittings_names:
+        record = getattr(PY_KINETICS.fittings[dataset], "mcp_parameter_bounds", {}).get(kind)
+        if record is None:
+            continue
+        parameters = []
+        for label, value, low, high in record:
+            near = "lower" if near_bound(value, low, threshold) else "upper" if near_bound(value, high, threshold) else None
+            parameters.append({
+                "Parameter": label,
+                "Value": finite_or_none(value),
+                "Lower bound": finite_or_none(low),
+                "Upper bound": finite_or_none(high),
+                "Binding": label.startswith(BINDING_PARAMETER_PREFIXES),
+                "Near bound": near,
+            })
+        near_params = [p for p in parameters if p["Near bound"]]
+        flag = ("error" if any(p["Binding"] for p in near_params)
+                else "warn" if near_params else "pass")
+        results.append({
+            "Dataset": dataset,
+            "Fit type": "Kinetics" if kind == "kinetics" else "Steady-state",
+            "Flag": flag,
+            "Parameters": parameters,
+        })
+
+    if not results:
+        fit_tool = "run_kinetics_fitting" if kind == "kinetics" else "run_steady_state_fitting"
+        raise RuntimeError(f"No {kind.replace('_', '-')} fits are available. Run {fit_tool} first.")
     return results
 
 
