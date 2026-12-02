@@ -30,6 +30,7 @@ from ._exports import (
     get_export_availability,
     get_export_data,
 )
+from ._inter_step import check_inter_step_correction
 
 __all__ = [
     "print_data_dir",
@@ -57,4 +58,5 @@ __all__ = [
     "plot_kinetics_residuals",
     "get_export_availability",
     "get_export_data",
+    "check_inter_step_correction",
 ]

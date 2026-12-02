@@ -114,6 +114,8 @@ Data Processing
      - Align the association phase of sensors.
    * - ``align_dissociation``
      - Align the dissociation phase of sensors.
+   * - ``inter_step_correction``
+     - Shift each selected association trace to match the start of dissociation using the mean of ``npoints`` samples on each side of the transition (default 2).
    * - ``subtract_reference``
      - Subtract a reference sensor from other sensors.
    * - ``subtract_experiment``
@@ -197,6 +199,8 @@ Fitting
      - Description
    * - ``initiate_fitting_datasets``
      - Generate fitting datasets from a sample info JSON table. The table is checked row by row before the existing fits are reset; unselected rows and zero-concentration references are left out. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
+   * - ``check_inter_step_correction``
+     - Check the last measured association point and first measured dissociation point of each trace. A dataset warns if any jump exceeds both the relative cutoff (``threshold=0.05``) and the local noise cutoff (``noise_multiplier=3``). See :ref:`inter-step jump check <inter-step-jump-check>`.
    * - ``run_steady_state_fitting``
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
@@ -217,3 +221,23 @@ Fitting
      - Report whether fitting datasets, fitted kinetic curves, and fitted steady-state curves are available.
    * - ``get_export_data``
      - Return ``datasets``, ``kinetic-curves``, or ``steady-state-curves`` as records, without running a fit.
+
+.. _inter-step-jump-check:
+
+Inter-step jump check
+^^^^^^^^^^^^^^^^^^^^^
+
+First align association and run ``initiate_fitting_datasets``. Call
+``check_inter_step_correction`` to see the endpoint values, absolute and
+relative jump, estimated local noise, and flag for each trace. The noise is
+estimated from samples within ``noise_window_seconds`` (20 by default) on each
+side. Points used to estimate the correction are excluded from the noise
+windows. To use the relative cutoff alone, set ``noise_multiplier`` to null.
+A jump above the relative cutoff is ``not_evaluated`` when there are too few
+nearby points to estimate the required noise cutoff.
+
+After running ``inter_step_correction``, regenerate the fitting datasets and
+call ``check_inter_step_correction`` with the same ``correction_npoints`` as
+the correction tool's ``npoints`` (2 by default). Select traces processed with
+the same correction settings. The check uses the measured endpoints even if
+``trim_time`` was set for fitting.
