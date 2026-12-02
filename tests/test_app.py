@@ -987,6 +987,47 @@ def test_check_parameter_bounds_flags_by_parameter_type(monkeypatch):
     assert strict == {"pass": "pass", "warn": "pass", "error": "warn"}
 
 
+def test_record_parameter_bounds_keeps_each_fit_kind_and_unlabeled_parameters(monkeypatch):
+    """Testing bounds are recorded only for fits of the requested kind, with fallback labels."""
+    def fitting(fit_model, params, low, high, corr=None, **attributes):
+        return SimpleNamespace(fit_model=fit_model, params=params, low_bounds=low, high_bounds=high,
+                               fit_params_kinetics_correlation=corr, **attributes)
+
+    labelled = pd.DataFrame(np.eye(2), columns=["Kd [µM]", "Smax 1"])
+    fittings = {
+        "labelled": fitting("one_site_association_and_dissociation", [1.0, 2.0], [0.1, 1.0], [10.0, np.inf], labelled),
+        # The correlation matrix is missing, so the parameters are numbered.
+        "unlabelled": fitting("one_site_association_and_dissociation", [np.nan, 5.0], [0.1, 1.0], [10.0, 5.0]),
+        # A steady-state fit (e.g. after a failed kinetic fit) keeps the earlier kinetic record.
+        "steady_state": fitting("steady_state_one_site", [3.0], [1.0], [4.0],
+                                mcp_parameter_bounds={"kinetics": [("Kd [µM]", 1.0, 1.0, 10.0)]}),
+        "unfitted": fitting("", None, None, None),
+    }
+    analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
+    monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
+
+    pykingenie_tools.record_parameter_bounds("kinetics")
+    assert not hasattr(fittings["unfitted"], "mcp_parameter_bounds")
+
+    results = {r["Dataset"]: r for r in pykingenie_tools.check_parameter_bounds()}
+    assert set(results) == {"labelled", "unlabelled", "steady_state"}
+
+    # An infinite upper bound is returned as null and is never near the value.
+    smax = results["labelled"]["Parameters"][1]
+    assert smax["Upper bound"] is None and smax["Near bound"] is None
+    assert results["labelled"]["Flag"] == "pass"
+
+    # A NaN value is never near a bound; the other numbered parameter sits at its upper bound.
+    params = results["unlabelled"]["Parameters"]
+    assert [p["Parameter"] for p in params] == ["Parameter 1", "Parameter 2"]
+    assert [p["Value"] for p in params] == [None, 5.0]
+    assert [p["Near bound"] for p in params] == [None, "upper"]
+    assert results["unlabelled"]["Flag"] == "warn"
+
+    assert results["steady_state"]["Flag"] == "error"
+    json.dumps(list(results.values()), allow_nan=False)
+
+
 @pytest.mark.asyncio
 async def test_export_tools_return_datasets_and_fitted_curves():
     """Testing export tools report and return each kind of fitting data."""
