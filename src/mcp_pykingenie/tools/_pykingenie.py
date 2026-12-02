@@ -12,7 +12,6 @@ from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
-from itertools import zip_longest
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -1322,78 +1321,6 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         message += f"- {name}\n"
 
     return message
-
-
-@mcp.tool()
-def check_inter_step_correction(threshold: float = 0.05) -> list[dict[str, Any]]:
-    """
-    Check for signal jumps from association to dissociation in fitting datasets.
-
-    Run after ``initiate_fitting_datasets``. For each trace, compare the last
-    measured association signal with the first measured dissociation signal,
-    including points excluded from fitting by ``trim_time``. Flag the trace
-    ``'warn'`` when the absolute jump exceeds ``threshold * abs(association_end)``
-    and ``'pass'`` otherwise. A nonzero jump from a zero association endpoint
-    always warns. Missing or non-finite endpoints are ``'not_evaluated'``.
-
-    Parameters
-    ----------
-    threshold : float
-        Finite, nonnegative fraction of the absolute association endpoint.
-        Default 0.05 (5%).
-
-    Returns
-    -------
-    list of dict
-        One record per dataset with ``Dataset``, ``Flag`` and ``Traces``.
-        The dataset warns if any trace warns and passes if all evaluated traces
-        pass. With no evaluable traces, it is ``'not_evaluated'``. Each trace
-        reports its 1-based index, endpoints, absolute and relative jumps,
-        and flag. The relative jump is null when the association endpoint is
-        zero or the jump cannot be evaluated.
-    """
-    if not math.isfinite(threshold) or threshold < 0:
-        raise ToolError("threshold must be a finite, nonnegative fraction (0.05 means 5%).")
-    if not PY_KINETICS.fittings_names:
-        raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets first.")
-
-    results = []
-    for dataset in PY_KINETICS.fittings_names:
-        fitting = PY_KINETICS.fittings[dataset]
-        dissociation_traces = getattr(fitting, "disso_lst", None)
-        if dissociation_traces is None:
-            dissociation_traces = []
-
-        traces = []
-        for index, (association, dissociation) in enumerate(
-            zip_longest(fitting.assoc_lst, dissociation_traces), start=1
-        ):
-            association_end = float(association[-1]) if association is not None and len(association) else math.nan
-            dissociation_start = float(dissociation[0]) if dissociation is not None and len(dissociation) else math.nan
-            flag = "not_evaluated"
-            jump = relative_jump = math.nan
-            if math.isfinite(association_end) and math.isfinite(dissociation_start):
-                jump = abs(dissociation_start - association_end)
-                if association_end != 0:
-                    relative_jump = jump / abs(association_end)
-                tolerance = threshold * abs(association_end)
-                # Compare against the inclusive limits so, for example, 1.05 is within 5% of 1.0.
-                within_threshold = association_end - tolerance <= dissociation_start <= association_end + tolerance
-                flag = "pass" if within_threshold else "warn"
-            traces.append({
-                "Trace": index,
-                "Association end": finite_or_none(association_end),
-                "Dissociation start": finite_or_none(dissociation_start),
-                "Jump": finite_or_none(jump),
-                "Relative jump": finite_or_none(relative_jump),
-                "Flag": flag,
-            })
-
-        flags = {trace["Flag"] for trace in traces}
-        dataset_flag = "warn" if "warn" in flags else "pass" if "pass" in flags else "not_evaluated"
-        results.append({"Dataset": dataset, "Flag": dataset_flag, "Traces": traces})
-
-    return results
 
 
 @mcp.tool()

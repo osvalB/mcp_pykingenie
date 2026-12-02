@@ -1048,58 +1048,6 @@ def _use_fake_fittings(monkeypatch, **fittings):
     monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
 
 
-def test_check_inter_step_correction_flags_each_trace_and_dataset(monkeypatch):
-    check = pykingenie_tools.check_inter_step_correction
-    with pytest.raises(ToolError, match="initiate_fitting_datasets"):
-        check()
-    for invalid in (-0.01, float("nan"), float("inf")):
-        with pytest.raises(ToolError, match="threshold"):
-            check(threshold=invalid)
-
-    _use_fake_fittings(
-        monkeypatch,
-        mixed=_fake_fitting(assoc_lst=[[10, 1.0], [-200, -100]], disso_lst=[[1.05, 5], [-90, -200]]),
-        zero=_fake_fitting(assoc_lst=[[0.0], [0.0]], disso_lst=[[0.0], [0.01]]),
-        missing=_fake_fitting(assoc_lst=[[1.0], [np.nan]], disso_lst=[[], [2.0]]),
-    )
-    mixed, zero, missing = check()
-    assert [row["Flag"] for row in (mixed, zero, missing)] == ["warn", "warn", "not_evaluated"]
-    assert [trace["Flag"] for trace in mixed["Traces"]] == ["pass", "warn"]
-    assert mixed["Traces"][1] == {
-        "Trace": 2, "Association end": -100.0, "Dissociation start": -90.0,
-        "Jump": 10.0, "Relative jump": 0.1, "Flag": "warn",
-    }
-    assert [trace["Flag"] for trace in zero["Traces"]] == ["pass", "warn"]
-    assert all(trace["Relative jump"] is None for trace in zero["Traces"])
-    assert missing["Traces"][0]["Dissociation start"] is None
-    assert missing["Traces"][1]["Association end"] is None
-    assert check(threshold=0.11)[0]["Flag"] == "pass"
-    assert check(threshold=0)[0]["Traces"][0]["Flag"] == "warn"
-    json.dumps([mixed, zero, missing], allow_nan=False)
-
-
-@pytest.mark.asyncio
-async def test_check_inter_step_correction_mcp_uses_measured_endpoints_before_fitting():
-    pykingenie_tools.load_octet_example()
-    pykingenie_tools.initiate_fitting_datasets(trim_time=5)
-
-    async with Client(mcp) as client:
-        result = await client.call_tool("check_inter_step_correction", {"threshold": 0.1})
-    assert not result.is_error, result.content
-    rows = _result_data(result)
-
-    analyzer = pykingenie_tools.PY_KINETICS
-    assert [row["Dataset"] for row in rows] == analyzer.fittings_names
-    for row in rows:
-        fit = analyzer.fittings[row["Dataset"]]
-        assert len(row["Traces"]) == len(fit.assoc_lst)
-        for trace, association, dissociation in zip(row["Traces"], fit.assoc_lst, fit.disso_lst, strict=True):
-            assert trace["Association end"] == association[-1]
-            assert trace["Dissociation start"] == dissociation[0]
-            assert trace["Flag"] == ("warn" if abs(dissociation[0] - association[-1]) > 0.1 * abs(association[-1]) else "pass")
-        assert fit.signal_assoc_fit is None
-
-
 def test_export_data_labels_traces_and_skips_missing_curves(monkeypatch):
     """Testing per-trace names, partial fits and non-finite values in exports."""
     fit = _fake_fitting(

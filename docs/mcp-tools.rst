@@ -197,8 +197,6 @@ Fitting
      - Description
    * - ``initiate_fitting_datasets``
      - Generate fitting datasets from a sample info JSON table. The table is checked row by row before the existing fits are reset; unselected rows and zero-concentration references are left out. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
-   * - ``check_inter_step_correction``
-     - After generating fitting datasets, compare the last measured association point and the first measured dissociation point of each trace. A dataset gets ``warn`` if any jump exceeds ``threshold`` times the absolute association endpoint (default ``0.05`` = 5%). Results include the endpoint values, jump sizes, and flags for each trace.
    * - ``run_steady_state_fitting``
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
