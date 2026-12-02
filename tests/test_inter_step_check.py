@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
+from scipy.stats import median_abs_deviation
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _inter_step, _pykingenie
@@ -95,6 +96,56 @@ def test_one_point_correction_has_zero_residual_noise(monkeypatch):
     assert trace["Local noise"] == 0.0
     assert trace["Jump"] == 0.0
     assert trace["Jump / noise"] is None
+
+
+@pytest.mark.parametrize("correction_npoints", [None, 2])
+def test_short_noise_window_leaves_jump_unevaluated(monkeypatch, correction_npoints):
+    _set_fittings(
+        monkeypatch,
+        fitting=SimpleNamespace(
+            assoc_lst=[[1.9, 2.0, 1.8, 1.9, 2.1, 1.8, 2.0, 1.6, 2.4]],
+            disso_lst=[[2.8, 1.2, 2.4, 1.9, 2.3, 2.0, 1.8, 1.7, 2.1]],
+            time_assoc_lst=[np.arange(-9, 0) / 5],
+            time_disso_lst=[np.arange(9) / 5],
+        ),
+    )
+
+    check = _inter_step.check_inter_step_correction
+    [dataset] = check(correction_npoints=correction_npoints)
+    assert dataset["Traces"][0]["Local noise"] > 0
+
+    [dataset] = check(noise_window_seconds=0.1, correction_npoints=correction_npoints)
+    [trace] = dataset["Traces"]
+    assert trace["Relative jump"] > 0.05
+    assert trace["Local noise"] is None
+    assert trace["Jump / noise"] is None
+    assert dataset["Flag"] == trace["Flag"] == "not_evaluated"
+
+
+def test_densely_sampled_noise_agrees_with_full_residual_distribution(monkeypatch):
+    samples = np.arange(400)
+    association_time = (samples - len(samples)) / 40
+    dissociation_time = samples / 40
+    association = 2.0 + 0.03 * np.sin(samples * 0.65)
+    dissociation = 2.3 + 0.05 * np.cos(samples * 0.91)
+    _set_fittings(
+        monkeypatch,
+        fitting=SimpleNamespace(
+            assoc_lst=[association],
+            disso_lst=[dissociation],
+            time_assoc_lst=[association_time],
+            time_disso_lst=[dissociation_time],
+        ),
+    )
+
+    left = association[:-2] - np.polyval(np.polyfit(association_time[:-2], association[:-2], 1), association_time[:-2])
+    right = dissociation[2:] - np.polyval(np.polyfit(dissociation_time[2:], dissociation[2:], 1), dissociation_time[2:])
+    full_noise = median_abs_deviation(np.subtract.outer(right, left), axis=None, scale="normal")
+
+    [dataset] = _inter_step.check_inter_step_correction()
+    [trace] = dataset["Traces"]
+    assert trace["Local noise"] == pytest.approx(full_noise, rel=0.03)
+    assert dataset["Flag"] == trace["Flag"] == "warn"
 
 
 @pytest.mark.asyncio
