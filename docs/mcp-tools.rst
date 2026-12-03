@@ -205,6 +205,8 @@ Fitting
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
      - Run kinetic fitting as an alternative to standalone steady-state fitting, keeping existing steady-state results. The tool handles PyKinGenie's required starting values internally. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
+   * - ``check_kinetics_fit_rmse``
+     - Skip low-signal phases and report which curves warn or fail based on normalised RMSE. See :ref:`kinetic fit RMSE <kinetic-fit-rmse>`.
    * - ``calc_leave_one_out_errors``
      - Calculate leave-one-out errors for fitted kinetic parameters. Run after ``run_kinetics_fitting``.
    * - ``get_leave_one_out_results``
@@ -241,3 +243,83 @@ call ``check_inter_step_correction`` with the same ``correction_npoints`` as
 the correction tool's ``npoints`` (2 by default). Select traces processed with
 the same correction settings. The check uses the measured endpoints even if
 ``trim_time`` was set for fitting.
+
+.. _kinetic-fit-rmse:
+
+Kinetic fit RMSE
+^^^^^^^^^^^^^^^^
+
+Run ``check_kinetics_fit_rmse`` after ``run_kinetics_fitting``. Each result
+includes the concentration, fitted phase, number of fitted time points, RMSE
+in signal units, response span, and normalised RMSE as a percentage. Trimmed
+points and points outside a dissociation fitting limit do not contribute to
+the RMSE. A phase that was never fitted is omitted.
+
+Both phases use the same measured association span. The baseline is the median
+of the first three association measurements, before trimming. The span is
+the 95th percentile of the absolute difference from that baseline among the
+retained association measurements. Normalised RMSE is ``100 × RMSE / span``.
+Use ``min_response`` in signal units to exclude responses whose span is at
+or below an assay-specific floor. The tool still returns raw RMSE when a
+response is too weak or the span is unavailable.
+
+The signal-to-noise ratio is the association response span divided by the
+phase's estimated noise. Noise is the normal-scaled median absolute deviation
+of successive fitted residual differences, divided by the square root of two.
+If the ratio falls below ``min_signal_to_noise`` (20 by default), the phase is
+``low_signal`` and the percentage check is skipped. At least four fitted
+points are required for the noise estimate. A phase with zero estimated
+noise and a positive span above the minimum remains eligible.
+
+Eligible phases pass below 5%, warn from 5% through 10%, and fail above 10%.
+These thresholds can be set with ``threshold_percent`` and
+``fail_threshold_percent``. The ``Flagged curves`` list identifies each
+affected trace once and includes the flags and nRMSE values for the phases
+that triggered it.
+
+A dataset fails if any phase fails and otherwise warns if any phase warns.
+It passes when its evaluated phases all pass and any remaining phases
+have low signal. A dataset with only low-signal phases is ``not_evaluated``.
+Use the residual plot to see where an elevated RMSE comes from.
+
+Simulation calibration
+""""""""""""""""""""""
+
+The earlier percentage-only warning calibration used 300 simulated 1:1 datasets. Each
+contained six concentrations from 0.05 to 1.6 µM, sampled every 2 s with a 120 s association
+and a 240 s dissociation. Fits shared one maximum response and trimmed the
+first 4 s of each phase. The simulations varied the kinetic parameters,
+capacity, measurement noise (0.001 to 0.004 nm standard deviation), and
+lag-one noise correlation (0 to 0.6). The check used a 0.02 nm response floor.
+
+The 95th percentile of the highest phase score per dataset was 3.197%.
+Rounding up to the next half percentage point gave a 3.5% cutoff for that
+calibration. Selecting the cutoff at the dataset level accounts for the
+fact that any trace or phase can trigger a warning.
+
+The cutoff was then evaluated on 300 fresh datasets per condition.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Simulated condition
+     - Datasets that passed
+     - Datasets that warned
+   * - Matched 1:1 model
+     - 294
+     - 6
+   * - One trace with dissociation drift ending at 15–30% of its response
+     - 0
+     - 300
+   * - Two binding populations fitted with a 1:1 model
+     - 0
+     - 300
+   * - One trace with dissociation drift ending at 3–8% of its response
+     - 148
+     - 152
+   * - Matched 1:1 model with higher noise (0.004 to 0.008 nm)
+     - 152
+     - 148
+
+Repeat the calibration from the repository root with
+``MCP_PYKINGENIE_SKIP_USER_DATA_INIT=1 python examples/calibrate_fit_rmse.py``.

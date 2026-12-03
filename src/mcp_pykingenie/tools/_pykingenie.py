@@ -39,7 +39,8 @@ KINETIC_FITTING_MODEL_REGIONS = {
 FIT_RESULT_FIELDS = {
     "kinetics": ("fit_params_kinetics", "fit_params_kinetics_error",
                  "fit_params_kinetics_correlation",
-                 "signal_assoc_fit", "signal_disso_fit", "k_obs"),
+                 "signal_assoc_fit", "signal_disso_fit",
+                 "disso_lst_subset", "time_disso_lst_subset", "k_obs"),
     "steady_state": ("fit_params_ss", "fit_params_ss_correlation", "signal_ss_fit"),
 }
 
