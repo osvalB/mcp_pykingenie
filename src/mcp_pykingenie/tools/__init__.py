@@ -30,6 +30,7 @@ from ._exports import (
     get_export_availability,
     get_export_data,
 )
+from ._fit_rmse import check_kinetics_fit_rmse
 from ._inter_step import check_inter_step_correction
 
 __all__ = [
@@ -58,5 +59,6 @@ __all__ = [
     "plot_kinetics_residuals",
     "get_export_availability",
     "get_export_data",
+    "check_kinetics_fit_rmse",
     "check_inter_step_correction",
 ]
