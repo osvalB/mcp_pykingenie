@@ -4,6 +4,9 @@ import os
 import json
 import math
 import warnings
+from collections import Counter
+from decimal import Decimal
+
 import pandas as pd
 import numpy as np
 
@@ -35,6 +38,46 @@ KINETIC_FITTING_MODEL_REGIONS = {
 }
 
 CORRELATION_KINDS = {"kinetics", "steady_state"}
+
+_DOSE_COLUMN = "[Analyte] (μM)"
+_TO_MICROMOLAR = {
+    "M": 1_000_000,
+    "mM": 1000,
+    "μM": 1,
+    "µM": 1,
+    "uM": 1,
+    "nM": Decimal("0.001"),
+    "pM": Decimal("0.000001"),
+}
+_DOSE_UNITS = {f"[Analyte] ({unit})": unit for unit in _TO_MICROMOLAR}
+_DOSE_REQUIREMENT = (
+    "Provide one finite, nonnegative analyte concentration in a single [Analyte] (unit) column. "
+    "Use M, mM, μM, µM, uM, nM or pM. The value must be representable in μM."
+)
+
+
+def _normalize_dose(row: dict[str, Any]) -> str | None:
+    """Normalize a copied row before pandas combines differently labeled columns."""
+    keys = [key for key in row if "[Analyte]" in key]
+    if len(keys) != 1:
+        return None
+    key = keys[0]
+    unit = _DOSE_UNITS.get(key.strip())
+    value = row[key]
+    if unit is None or type(value) not in (int, float) or value < 0:
+        return None
+    # QC counts distinct doses. Scale in decimal so that 0.00013 mM and
+    # 0.13 μM produce exactly the same floating-point concentration.
+    try:
+        dose = float(Decimal(str(value)) * _TO_MICROMOLAR[unit])
+    except (ValueError, OverflowError):
+        return None
+    # Underflow must never turn a positive injection into a zero-dose reference.
+    if not math.isfinite(dose) or (value > 0 and dose == 0):
+        return None
+    del row[key]
+    row[_DOSE_COLUMN] = dose
+    return unit
 
 
 def resolve_experiment_name(experiment_id: str) -> str | None:
@@ -115,7 +158,7 @@ def _validate_exclusions(rows, invalid):
             )
         raise ValueError(
             f"{prefix}: excluded injection in a selected cycle for {row['SampleID']!r}. "
-            "Provide one finite, nonnegative analyte concentration in μM. Use zero only for a known reference."
+            f"{_DOSE_REQUIREMENT} Use zero only for a known reference."
         )
 
 
@@ -141,7 +184,7 @@ def _history_experiment(row: dict[str, Any]) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
+def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None = None) -> list[dict[str, Any]]:
     """
     Validate the selection and preserve injection history for PyKinGenie.
 
@@ -152,6 +195,8 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
     ----------
     sample_info : list
         Records from ``obtain_sample_info_table``, possibly edited.
+    conversions : Counter, optional
+        Count rescaled input rows by sample and source unit for the preparation message.
 
     Returns
     -------
@@ -174,12 +219,14 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
         if not isinstance(original, dict) or type(original.get("Select")) is not bool:
             raise ValueError(f"{prefix}: Select must be true or false.")
         row = original.copy()
-        concentration_keys = [key for key in row if "[Analyte]" in key]
-        concentration = row[concentration_keys[0]] if len(concentration_keys) == 1 else None
-        valid_dose = type(concentration) in (int, float) and math.isfinite(concentration) and concentration >= 0
-        if row["Select"] and not valid_dose:
-            raise ValueError(f"{prefix}: provide one finite, nonnegative analyte concentration in μM.")
-        row["Select"] = row["Select"] and concentration > 0
+        unit = _normalize_dose(row)
+        if row["Select"] and unit is None:
+            raise ValueError(f"{prefix}: {_DOSE_REQUIREMENT}")
+        row["Select"] = row["Select"] and row[_DOSE_COLUMN] > 0
+        if conversions is not None and unit is not None and _TO_MICROMOLAR[unit] != 1:
+            sample = row.get("SampleID")
+            if isinstance(sample, str):
+                conversions[sample, unit] += 1
 
         # Keep omitted doses in acquisition order. PyKinGenie filters these by
         # sample, sensor and explicit cycle before reading the relevant steps.
@@ -188,7 +235,7 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
             row.setdefault("Analyte_location", 0)
             row.setdefault("Loading_location", 0)
             name = _history_experiment(row)
-            if name is None or not valid_dose:
+            if name is None or unit is None:
                 invalid_exclusions.append((prefix, row, name))
                 continue
             row["Experiment"] = name
@@ -1314,6 +1361,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     must name a loaded experiment. Omit the field only if the experiment
     can be inferred unambiguously. Blank, null and unknown names are invalid.
 
+    Give each row one ``[Analyte] (unit)`` field. M, mM, μM, µM, uM, nM and
+    pM are supported. Concentrations are converted to μM before preparation.
+    The message reports each conversion factor and row count by sample.
+
     Parameters
     ----------
     sample_info : list[dict] | str | None
@@ -1342,7 +1393,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
                 sample_info = json.loads(sample_info)
             except json.JSONDecodeError as exc:
                 raise ValueError("Sample metadata is not valid JSON.") from exc
-        rows = prepare_sample_rows(sample_info)
+        conversions = Counter()
+        rows = prepare_sample_rows(sample_info, conversions=conversions)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
@@ -1358,6 +1410,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     message = "Fitting datasets generated with the following names:\n"
     for name in fitting_names:
         message += f"- {name}\n"
+    for (sample, unit), count in conversions.items():
+        if sample in fitting_names:
+            factor = _TO_MICROMOLAR[unit]
+            message += f"Converted {unit} to μM (×{factor}) for {sample} in {count} row{'s' if count != 1 else ''}.\n"
 
     return message
 
