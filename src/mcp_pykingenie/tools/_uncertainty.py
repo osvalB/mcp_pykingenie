@@ -1,5 +1,7 @@
 """Calculate uncertainty explicitly and read saved PyKinGenie evidence separately."""
 
+from copy import copy
+
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
 
@@ -26,43 +28,59 @@ def uncertainty_message(qc):
     return " ".join([*parts, *qc["reasons"]])
 
 
+def _classify_one(view, name, fit, detail):
+    """Limit the analyzer's batch classifier to one already validated fit."""
+    single = copy(view)
+    single.fittings = {name: fit}
+    single.fittings_names = [name]
+    data = single.classify_posterror_qc().get(name, {})
+    checks = data.get("checks", {})
+    result = {
+        "flag": data.get("flag", "not_evaluated"),
+        "reasons": data.get("reasons", []),
+        "checks": {key: check["flag"] for key, check in checks.items()},
+    }
+    if detail != "summary":
+        result["diagnostics"] = {}
+    if detail in ("parameters", "full"):
+        result["parameters"] = data.get("parameters", [])
+        for key, check in checks.items():
+            result["diagnostics"][key] = {"parameters": check["parameters"], "reasons": check["reasons"]}
+    if detail in ("curves", "full"):
+        for key, check in checks.items():
+            if "omissions" in check:
+                result["diagnostics"].setdefault(key, {})["omissions"] = check["omissions"]
+        if "loo_influence" in checks:
+            result["most_influential"] = checks["loo_influence"]["parameters"]
+    return result
+
+
 def posterror(view, kind, detail="summary"):
-    """Use only recorded methods. Preserve upstream parameter roles and individual flags."""
-    checks = view.classify_posterror_qc()
+    """Keep raw evidence and calculation status available even if classification fails."""
     results = {}
     for name, fit in view.fittings.items():
-        data = checks.get(name, {})
-        individual = data.get("checks", {})
         calculations = fit._mcp_submissions[kind].calculations
         if detail != "full" and "retry_omissions" in calculations.get("loo", {}):
             attempt = {k: v for k, v in calculations["loo"].items() if k != "retry_omissions"}
             calculations = {**calculations, "loo": attempt}
-        result = {
-            "flag": data.get("flag", "not_evaluated" if view.posterror_qc else "disabled"),
-            "reasons": data.get("reasons", []),
-            "checks": {key: check["flag"] for key, check in individual.items()},
-            "calculations": calculations,
-        }
-        if kind == "kinetics":
-            # The 1.1.0 helper used by all three LOO checks accounts for masked
-            # injections, trimming and dissociation-only amplitudes.
-            result["loo_applicable"] = _loo_applicable(fit)
-        if view.posterror_qc and detail != "summary":
-            result["diagnostics"] = {}
-            if detail in ("parameters", "full"):
-                result["parameters"] = data.get("parameters", [])
-                for key, check in individual.items():
-                    result["diagnostics"][key] = {"parameters": check["parameters"], "reasons": check["reasons"]}
-            if detail in ("curves", "full"):
-                for key, check in individual.items():
-                    if "omissions" in check:
-                        result["diagnostics"].setdefault(key, {})["omissions"] = check["omissions"]
-                if "loo_influence" in individual:
-                    result["most_influential"] = individual["loo_influence"]["parameters"]
-                for method, label in (("loo", "omissions"), ("rss", "endpoints")):
-                    table = _evidence(fit, method)
-                    if table is not None:
-                        result[label] = table
+        result = {**verdict(view.posterror_qc, None), "checks": {}, "calculations": calculations}
+        try:
+            if kind == "kinetics":
+                result["loo_applicable"] = _loo_applicable(fit)
+            if view.posterror_qc:
+                result.update(_classify_one(view, name, fit, detail))
+        except Exception as exc:  # noqa: BLE001 - a QC error belongs to this dataset alone
+            if view.posterror_qc:
+                result["reasons"] = [f"Uncertainty QC could not be evaluated ({str(exc) or type(exc).__name__})."]
+                if detail != "summary":
+                    result["diagnostics"] = {}
+                if detail in ("parameters", "full"):
+                    result["parameters"] = []
+        if view.posterror_qc and detail in ("curves", "full"):
+            for method, label in (("loo", "omissions"), ("rss", "endpoints")):
+                table = _evidence(fit, method)
+                if table is not None:
+                    result[label] = table
         results[name] = result
     return results
 
@@ -74,9 +92,6 @@ def _usable_loo(summary):
 
 def _calculate_loo(fit):
     """Replace the current LOO evidence only when the retry yields estimates."""
-    if not _loo_applicable(fit):
-        return {"status": "not_applicable", "reason": "LOO needs two fitted curves. Use calc_rss_errors."}
-
     # The native LOO method replaces the snapshot at this key even when
     # every omission fails. Keep the independent pre-retry snapshot itself.
     key = fit.save_fit_result()
@@ -152,7 +167,21 @@ def calculate(analysis, names, method):
         if fit is None:
             row.update(status="skipped", reason="No current kinetic fit.")
             continue
-        outcome = _calculate_loo(fit) if method == "loo" else _calculate_rss(view, fit)
+        if method == "loo":
+            try:
+                applicable = _loo_applicable(fit)
+            except Exception as exc:  # noqa: BLE001 - do not start refits without eligibility
+                reason = f"LOO eligibility could not be evaluated ({str(exc) or type(exc).__name__})."
+                row.update(status="skipped", reason=reason)
+                if analysis.posterror_qc:
+                    row["posterror"]["reasons"] = [reason]
+                continue
+            if applicable:
+                outcome = _calculate_loo(fit)
+            else:
+                outcome = {"status": "not_applicable", "reason": "LOO needs two fitted curves. Use calc_rss_errors."}
+        else:
+            outcome = _calculate_rss(view, fit)
         fit.save_fit_result()
         fit._mcp_submissions["kinetics"].calculations[method] = outcome
         row.update(outcome)

@@ -219,6 +219,13 @@ can still fail QC. If LOO fails to run, a verdict may still be available
 from saved RSS intervals. In structured results, read ``posterror.flag``
 and ``posterror.reasons`` alongside the calculation status.
 
+If the uncertainty classifier raises an error for one dataset, its verdict
+is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
+calculations keep their status and results. The remaining datasets continue
+normally. If LOO eligibility cannot be determined, only that dataset's
+LOO calculation is skipped. The parameter reader also includes the reason
+in ``QC.posterror_reasons`` when you request ``include_qc=true``.
+
 If a leave-one-out retry yields no usable estimates, the latest usable
 results for that kinetic fit still contribute to QC. Call
 ``get_leave_one_out_results(detail="full")`` to compare the retained

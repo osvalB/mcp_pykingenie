@@ -1491,7 +1491,7 @@ async def calc_leave_one_out_errors(
         message += _uncertainty.uncertainty_message(row["posterror"])
         if row.get("previous_evidence_retained"):
             message += " Previous LOO results retained."
-        if row.get("reason"):
+        if row.get("reason") and row["reason"] not in row["posterror"]["reasons"]:
             message += f" {row['reason']}"
     if structured:
         return {"message": message, "datasets": _qc.json_value(rows)}
@@ -1623,7 +1623,10 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     if include_qc:
         for stage in ("postfit", "posterror"):
             for row in _qc.reports(PY_KINETICS, stage=stage):
-                qc.setdefault((row["Dataset"], row["kind"]), {})[stage] = row[stage]["flag"]
+                flags = qc.setdefault((row["Dataset"], row["kind"]), {})
+                flags[stage] = row[stage]["flag"]
+                if flags[stage] == "not_evaluated" and row[stage]["reasons"]:
+                    flags[f"{stage}_reasons"] = row[stage]["reasons"]
     views = (
         ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
         ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),
