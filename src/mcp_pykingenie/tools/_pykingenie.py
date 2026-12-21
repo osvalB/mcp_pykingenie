@@ -213,6 +213,7 @@ def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None =
         raise ValueError("Provide sample metadata with at least one selected, positive-concentration trace.")
 
     rows = []
+    measurement_rows = {}
     invalid_exclusions = []
     for index, original in enumerate(sample_info, 1):
         prefix = f"Sample row {index}"
@@ -284,6 +285,19 @@ def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None =
             raise ValueError(f"{prefix}: the trace matches several experiments ({', '.join(candidates)}). "
                              "Set Experiment in the sample metadata.")
         row["Experiment"] = candidates[0]
+
+        # get_step_xy resolves both phases from the association step. A zero
+        # location acts as a wildcard, so different selectors can match it.
+        experiment = PY_KINETICS.experiments[row["Experiment"]]
+        step = experiment._association_step_index(row["Loading_location"], row["Analyte_location"], row["Replicate"])
+        key = (row["SampleID"], row["Experiment"], row["Sensor"], step)
+        if key in measurement_rows:
+            raise ValueError(
+                f"Sample rows {measurement_rows[key]} and {index} for {row['SampleID']!r} refer to the same "
+                f"measurement in experiment {row['Experiment']!r} on sensor {row['Sensor']!r}. "
+                "Remove the duplicate or assign it to a different SampleID."
+            )
+        measurement_rows[key] = index
         rows.append(row)
 
     if not any(row["Select"] for row in rows):
@@ -1360,6 +1374,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     injection in a selected cycle, including excluded rows, ``Experiment``
     must name a loaded experiment. Omit the field only if the experiment
     can be inferred unambiguously. Blank, null and unknown names are invalid.
+
+    Select each measurement only once per SampleID. The experiment, sensor
+    and resolved injection identify the measurement. Distinct replicates and
+    reuse across different SampleIDs are allowed.
 
     Give each row one ``[Analyte] (unit)`` field. M, mM, μM, µM, uM, nM and
     pM are supported. Concentrations are converted to μM before preparation.

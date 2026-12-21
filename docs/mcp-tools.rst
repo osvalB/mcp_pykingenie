@@ -111,6 +111,14 @@ across experiments and sensors linked by explicit single-cycle injection history
 Replacing an experiment clears fits that used its original sensors. Adding a
 copy or an average preserves the existing fits.
 
+Select each physical measurement only once within a ``SampleID``. The
+server identifies it by experiment, sensor and acquisition step. Changing
+the dose, ``Smax_ID`` or ``Cycle_ID`` still refers to the same measurement.
+Distinct injections and replicates can share a dose. You can also reuse
+a measurement in a different dataset. Duplicate selections stop the entire
+preparation before any results change. The error identifies both input
+rows, the dataset, experiment and sensor.
+
 When editing the sample table, give each row one concentration column
 named ``[Analyte] (unit)``. Replace ``unit`` with ``M``, ``mM``, ``μM``, ``µM``,
 ``uM``, ``nM`` or ``pM``. Units are case sensitive and may differ between
