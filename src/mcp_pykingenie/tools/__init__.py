@@ -1,5 +1,6 @@
 from ._pykingenie import (
     print_data_dir,
+    get_qc_results,
     list_files_in_folder,
     #import_kingenie_surface_csv,
     import_octet_experiment,
@@ -31,7 +32,16 @@ from ._exports import (
     get_export_data,
 )
 
+from ._diagnostics import check_inter_step_correction, check_kinetics_fit_rmse
+from ._qc_config import get_qc_config, reset_qc_config, update_qc_config
+
 __all__ = [
+    "check_inter_step_correction",
+    "check_kinetics_fit_rmse",
+    "get_qc_config",
+    "update_qc_config",
+    "reset_qc_config",
+    "get_qc_results",
     "print_data_dir",
     "list_files_in_folder",
     "import_octet_experiment",

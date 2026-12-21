@@ -1,7 +1,7 @@
 """Keep the latest submission separate from PyKinGenie's archive of successful fits."""
 
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -11,6 +11,7 @@ class Submission:
     """One fit family on one generated fitter. No key means the batch produced no fit."""
 
     key: str | None
+    report: dict = field(default_factory=dict)
 
 
 def record_submission(analysis, kind):

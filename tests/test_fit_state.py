@@ -7,19 +7,6 @@ from mcp_pykingenie.tools import _exports as exports
 from mcp_pykingenie.tools import _pykingenie as kg
 
 
-@pytest.fixture
-def prepared():
-    kg.load_octet_example()
-    kg.align_association()
-    kg.align_dissociation()
-    kg.subtract_reference(reference_sensor="H1")
-    rows = kg.obtain_sample_info_table()[:8]
-    for row in rows:
-        row["Select"] = True
-    kg.initiate_fitting_datasets(rows)
-    return kg.PY_KINETICS
-
-
 @pytest.mark.asyncio
 async def test_direct_kinetics_and_saved_uncertainty(prepared, monkeypatch):
     with monkeypatch.context() as patch:
@@ -49,6 +36,7 @@ async def test_unsuccessful_batch_does_not_reuse_older_fit(prepared, monkeypatch
     if blocked:
         prepared.set_prefit_qc(association_min_points=100000)
     else:
+
         def fail(**kwargs):
             raise ValueError("solver failed")
 
@@ -68,8 +56,12 @@ async def test_edited_inputs_invalidate_archived_results(prepared):
     await kg.run_steady_state_fitting()
     fit = next(iter(prepared.fittings.values()))
     fit.assoc_lst[0][0] += 1
-    for read in (kg.get_fitting_parameters, kg.get_correlation_matrices, kg.get_kinetics_fitting_results,
-                 lambda: exports.get_export_data("kinetic-curves")):
+    for read in (
+        kg.get_fitting_parameters,
+        kg.get_correlation_matrices,
+        kg.get_kinetics_fitting_results,
+        lambda: exports.get_export_data("kinetic-curves"),
+    ):
         with pytest.raises(ToolError, match="changed"):
             read()
     kg.align_association()
