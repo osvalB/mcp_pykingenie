@@ -3,6 +3,7 @@
 import math
 import warnings
 from copy import copy
+from dataclasses import asdict
 from typing import Any
 
 import numpy as np
@@ -77,6 +78,39 @@ def verdict(config, result):
     return result or {"flag": "not_evaluated", "reasons": []}
 
 
+def stage_settings(analysis, stage):
+    """Capture the analyzer settings, including resolved model-specific RSS limits."""
+    config = getattr(analysis, f"{stage}_qc")
+    if config is False:
+        return {"enabled": False, "settings": None}
+    data = {"enabled": True, "settings": asdict(config)}
+    if stage == "posterror":
+        data["rss_width_limits"] = {
+            model: dict(zip(("warn", "fail"), config.rss_width_limits(one_to_one=plain), strict=True))
+            for model, plain in (("plain_one_to_one", True), ("other", False))
+        }
+    return data
+
+
+def _fit_settings(options):
+    """Keep the MCP names for options used by the requested model and region."""
+    model = options["fitting_model"]
+    settings = {"fit_sigma": options["fit_sigma"]} if model == "two_to_one" else {}
+    if "fitting_region" not in options:
+        return settings  # Steady-state fit.
+    region = options["fitting_region"]
+    settings["fitting_region"] = region
+    if region != "dissociation":
+        settings["linked_smax"] = options["shared_smax"]
+        if model == "one_to_one":
+            settings["compute_k_obs"] = options["compute_k_obs"]
+    if model == "one_to_one_if":
+        settings["fit_signal_ratio"] = options["fit_signal_ratio"]
+    if model == "two_to_one_heterogeneous_ligand":
+        settings.update(Kd1_values=options["Kd1_values"], Kd2_values=options["Kd2_values"])
+    return json_value(settings)
+
+
 def _curve_exclusions(fit, region):
     """Yield one-based traces with no contribution to a completed fit."""
     if region == "steady_state":
@@ -119,6 +153,8 @@ def submit(analysis, kind, force, **options):
     """Record the actual batch outcome, independently of post-fit quality."""
     if not analysis.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
+    qc_config = {stage: stage_settings(analysis, stage) for stage in ("prefit", "postfit", "posterror")}
+    settings = _fit_settings(options)
     steady = kind == "steady_state"
     model = options["fitting_model"] if steady else "one_to_one"
     preview = prefit(analysis, analysis.fittings_names, model, steady and options["fit_sigma"])
@@ -126,7 +162,7 @@ def submit(analysis, kind, force, **options):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)
         run(force=force, **options)
-    record_submission(analysis, kind)
+    record_submission(analysis, kind, qc_config)
     reports = []
     for name, fit in analysis.fittings.items():
         current = fit._mcp_submissions[kind]
@@ -145,6 +181,7 @@ def submit(analysis, kind, force, **options):
         current.report = json_value(
             {
                 "model": options["fitting_model"],
+                "settings": settings if steady else {**settings, "trim_time": fit.trim_time},
                 "force": force,
                 "fit_status": status,
                 "reasons": reasons,
@@ -181,7 +218,7 @@ def response(message, reports, structured):
                 line += f" Excluded trace {entry['trace']} ({entry['reason']})."
         lines.append(line)
     message = "\n".join(lines)
-    return {"message": message, "datasets": reports} if structured else message
+    return {"message": message, "datasets": json_value(reports)} if structured else message
 
 
 def _postfit(view, kind, detail):
@@ -238,7 +275,7 @@ def reports(
                 row["postfit"] = verdict(analysis.postfit_qc, checks.get(name))
                 if original:
                     row["submission"] = (
-                        original
+                        {**original, "qc_config": submission.qc_config}
                         if detail == "full"
                         else {key: value for key, value in original.items() if key not in ("prefit", "fit_status")}
                     )

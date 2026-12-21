@@ -1545,6 +1545,9 @@ def get_qc_results(
 
     The submission records selected_curves and fitted_curves counts, one-based
     excluded_curves and the reason for each omission in exclusion_details.
+    Read submission.settings for the original fit options. With detail="full"
+    and stage="all" or "postfit", submission.qc_config contains each stage's
+    enabled state and thresholds when the fit was submitted.
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.

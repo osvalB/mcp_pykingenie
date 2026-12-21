@@ -218,6 +218,19 @@ The pre-fit preview lists proposed steady-state exclusions. A forced fit
 can override that recommendation. PyKinGenie's post-fit verdict is reported
 separately and can be ``pass`` even when a trace was omitted.
 
+The structured response includes the applicable fit options in ``settings``.
+For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
+``compute_k_obs`` and ``trim_time`` in seconds. A dissociation-only fit
+records the region and trim time. The latest submission for each dataset
+and fit family retains these values, even for a blocked or failed attempt.
+
+Call ``get_qc_results(detail="full")`` to inspect ``submission.settings`` and
+``submission.qc_config``. The latter captures the enabled state and settings
+of all three QC stages at submission time, including model-specific RSS
+limits. Disabled stages have null settings. Later changes to thresholds
+leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
+see how the verdict changed. Regenerating datasets clears the saved records.
+
 .. list-table::
    :header-rows: 1
 

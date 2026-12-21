@@ -9,7 +9,7 @@ from pykingenie import PostErrorQCConfig, PostFitQCConfig, PreFitQCConfig
 from mcp_pykingenie.mcp import mcp
 
 from . import _pykingenie as kg
-from ._qc import json_value
+from ._qc import json_value, stage_settings
 
 Stage = Literal["prefit", "postfit", "posterror"]
 _CLASSES = {"prefit": PreFitQCConfig, "postfit": PostFitQCConfig, "posterror": PostErrorQCConfig}
@@ -71,22 +71,11 @@ def _stages(stage):
 
 
 def _describe(stage):
-    config = getattr(kg.PY_KINETICS, f"{stage}_qc")
     defaults = asdict(_CLASSES[stage]())
-    data = {
-        "enabled": config is not False,
-        "settings": asdict(config) if config else None,
-        "defaults": defaults,
-        "fields": {},
-    }
+    data = {**stage_settings(kg.PY_KINETICS, stage), "defaults": defaults, "fields": {}}
     for key in defaults:
         unit, description = _FIELDS.get(key, (None, key.replace("_", " ")))
         data["fields"][key] = {"unit": unit, "description": description}
-    if stage == "posterror" and config:
-        data["rss_width_limits"] = {
-            model: dict(zip(("warn", "fail"), config.rss_width_limits(one_to_one=plain), strict=True))
-            for model, plain in (("plain_one_to_one", True), ("other", False))
-        }
     return json_value(data)
 
 
