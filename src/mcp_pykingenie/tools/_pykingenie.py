@@ -1322,6 +1322,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     This calls ``PY_KINETICS.submit_steady_state_fitting`` to fit
     concentration-response data independently from kinetic trace fitting.
     Existing kinetic fitting results are kept.
+    Each dataset's message includes fit status, post-fit QC and any QC reasons.
 
     Parameters
     ----------
@@ -1378,6 +1379,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     when you want a standalone steady-state fit. Existing steady-state fitting
     results are kept.
 
+    Each dataset's message includes fit status, post-fit QC and any QC reasons.
     Review post-fit QC before choosing uncertainty calculations.
     
     Parameters

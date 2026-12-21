@@ -117,6 +117,8 @@ def _curve_exclusions(fit, region):
 
 def submit(analysis, kind, force, **options):
     """Record the actual batch outcome, independently of post-fit quality."""
+    if not analysis.fittings_names:
+        raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
     steady = kind == "steady_state"
     model = options["fitting_model"] if steady else "one_to_one"
     preview = prefit(analysis, analysis.fittings_names, model, steady and options["fit_sigma"])
@@ -161,18 +163,25 @@ def submit(analysis, kind, force, **options):
 
 
 def response(message, reports, structured):
-    """Keep legacy success text and make incomplete batches and overrides visible."""
-    if structured:
-        return {"message": message, "datasets": reports}
+    """Show fit status and the separate PyKinGenie verdict for every dataset."""
+    lines = [message]
     for row in reports:
+        status = row["fit_status"] + (" (force=True)" if row["force"] else "")
+        qc = row["postfit"]
+        line = f"{row['Dataset']} — Fit {status}. Post-fit QC = {qc['flag']}"
+        if qc["reasons"]:
+            line += f" ({', '.join(qc['reasons'])})"
+        line += "."
         if row["force"] or row["fit_status"] != "converged":
-            status = row["fit_status"] + (" (force=True)" if row["force"] else "")
-            message += f"\n{row['Dataset']}: {status}. " + " ".join(row["reasons"])
+            for reason in row["reasons"]:
+                line += f" {reason}"
         if row["exclusion_details"]:
-            message += f"\n{row['Dataset']} used {row['fitted_curves']} of {row['selected_curves']} curves."
+            line += f" Used {row['fitted_curves']} of {row['selected_curves']} curves."
             for entry in row["exclusion_details"]:
-                message += f" Excluded trace {entry['trace']} ({entry['reason']})."
-    return message.rstrip()
+                line += f" Excluded trace {entry['trace']} ({entry['reason']})."
+        lines.append(line)
+    message = "\n".join(lines)
+    return {"message": message, "datasets": reports} if structured else message
 
 
 def _postfit(view, kind, detail):

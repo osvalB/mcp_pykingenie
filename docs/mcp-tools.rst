@@ -200,6 +200,13 @@ and bounds fields are cleared by passing an empty list.
 Fitting
 -------
 
+Both fitting tools report the fit status and post-fit QC verdict for each
+dataset, including ``pass``. A fit can converge with a ``warn`` or ``fail``
+verdict. The message includes the reasons, and the parameters remain
+available. The verdict is ``disabled`` if post-fit QC is off and
+``not_evaluated`` if it is on but no verdict is available. Generate datasets
+with ``initiate_fitting_datasets`` before calling either tool.
+
 Set ``structured=true`` on either fitting tool to see how many curves were
 selected (``selected_curves``) and how many contributed measurements
 (``fitted_curves``). Each completed fit lists omitted trace numbers in

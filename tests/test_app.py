@@ -59,6 +59,15 @@ def _saved_path_from_message(message: str) -> Path:
     return Path(message.split(": ", 1)[1].strip())
 
 
+def _assert_fit_message(message, header):
+    """Check the original model description and each dataset's native QC verdict."""
+    assert message.splitlines()[0] == header
+    assert server.PY_KINETICS.fittings_names
+    for name in server.PY_KINETICS.fittings_names:
+        verdict = server.PY_KINETICS.postfit_qc_results[name]
+        assert f"{name} — Fit converged. Post-fit QC = {verdict['flag']}" in message
+
+
 def _result_data(result):
     """Extract the Python value returned by an MCP v2 tool call."""
     structured = getattr(result, "structured_content", None)
@@ -1026,9 +1035,9 @@ async def test_split_fitting_tools_support_real_two_to_one_model():
         steady_state_model="two_to_one",
         fit_sigma=False,
     )
-    assert (
-        "Steady-state fitting submitted with model: two_to_one, fit sigma: False."
-    ) == steady_state_message
+    _assert_fit_message(
+        steady_state_message, "Steady-state fitting submitted with model: two_to_one, fit sigma: False."
+    )
 
     _load_example_and_selected_fitting()
     kinetics_message = await pykingenie_tools.run_kinetics_fitting(
@@ -1036,10 +1045,11 @@ async def test_split_fitting_tools_support_real_two_to_one_model():
         fit_sigma=False,
     )
 
-    assert (
+    _assert_fit_message(
+        kinetics_message,
         "Kinetics fitting submitted with model: two_to_one, "
-        "region: association_dissociation, linked Smax: False, fit sigma: False."
-    ) == kinetics_message
+        "region: association_dissociation, linked Smax: False, fit sigma: False.",
+    )
 
 
 @pytest.mark.asyncio
@@ -1229,15 +1239,14 @@ async def test_mcp_server():
             assert "Plot saved to" in _result_data(result)
 
         result = await client.call_tool("run_steady_state_fitting", {})
-        assert (
-            "Steady-state fitting submitted with model: one_to_one."
-        ) == _result_data(result)
+        _assert_fit_message(_result_data(result), "Steady-state fitting submitted with model: one_to_one.")
 
         result = await client.call_tool("run_kinetics_fitting", {})
-        assert (
+        _assert_fit_message(
+            _result_data(result),
             "Kinetics fitting submitted with model: one_to_one, "
-            "region: association_dissociation, linked Smax: False."
-        ) == _result_data(result)
+            "region: association_dissociation, linked Smax: False.",
+        )
 
         result = await client.call_tool("get_kinetics_fitting_results", {})
 
@@ -1380,7 +1389,9 @@ async def test_mcp_server_two_site_fit():
             "fit_sigma": True
             })
 
-        assert "Steady-state fitting submitted with model: two_to_one, fit sigma: True." == _result_data(result)
+        _assert_fit_message(
+            _result_data(result), "Steady-state fitting submitted with model: two_to_one, fit sigma: True."
+        )
 
         result = await client.call_tool("run_kinetics_fitting", {
             "fitting_model": "two_to_one",
@@ -1458,7 +1469,9 @@ async def test_mcp_server_two_site_fit_fake():
             "steady_state_model": "two_to_one_heterogeneous_ligand"
             })
 
-        assert "Steady-state fitting submitted with model: two_to_one_heterogeneous_ligand." == _result_data(result)
+        _assert_fit_message(
+            _result_data(result), "Steady-state fitting submitted with model: two_to_one_heterogeneous_ligand."
+        )
 
         result = await client.call_tool("run_kinetics_fitting", {
             "fitting_model": "two_to_one_heterogeneous_ligand",

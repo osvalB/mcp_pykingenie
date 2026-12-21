@@ -50,7 +50,10 @@ async def test_failed_joint_fit_does_not_reuse_previous_exclusions(prepared):
     [first] = (await kg.run_kinetics_fitting(fitting_region="dissociation", structured=True))["datasets"]
     assert first["excluded_curves"] == [3]
     with pytest.warns(UserWarning, match="kinetics fit failed"):
-        [failed] = (await kg.run_kinetics_fitting(structured=True))["datasets"]
+        response = await kg.run_kinetics_fitting(structured=True)
+    [failed] = response["datasets"]
+    assert "Fit failed. Post-fit QC = not_evaluated" in response["message"]
+    assert failed["reasons"][0] in response["message"]
     assert failed["fit_status"] == "failed"
     assert failed["fitted_curves"] is None
     assert failed["excluded_curves"] == failed["exclusion_details"] == []
@@ -122,6 +125,7 @@ async def test_text_and_mcp_summary_report_omissions_with_qc_disabled(prepared):
         assert not result.is_error
         text = result.content[0].text
         assert "6 of 7" in text and "trace 3" in text and "No finite dissociation" in text
+        assert "Fit converged. Post-fit QC = disabled" in text
         result = await client.call_tool("get_qc_results", {"kind": "kinetics", "stage": "postfit"})
         [row] = result.structured_content["result"]
         assert row["postfit"]["flag"] == "disabled"
