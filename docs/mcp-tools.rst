@@ -144,6 +144,15 @@ a previous injection and make the fit assume an empty start. The server
 rejects these names before replacing any fits. Correct the reported row
 and retry preparation. Unrelated cycles do not block preparation.
 
+Excluded injections in a selected cycle must identify a recorded sensor
+and association step, even when signal readings are missing. This includes
+zero-dose references. Use nonnegative integers for ``Analyte_location``
+and ``Loading_location`` and a positive integer for ``Replicate``. When
+PyKinGenie omits an entire column, its default is 0 for either location
+and 1 for the replicate. A value missing from an individual row or a
+combination that cannot locate a step stops preparation and preserves
+previous results.
+
 .. list-table::
    :header-rows: 1
 
