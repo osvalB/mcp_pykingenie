@@ -10,6 +10,7 @@ import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ._fit_state import family_view, record_submission
+from ._uncertainty import posterror
 
 KINDS = ("kinetics", "steady_state")
 
@@ -110,6 +111,11 @@ def submit(analysis, kind, force, **options):
             }
         )
         reports.append({"Dataset": name, "kind": kind, **current.report})
+    if steady:
+        saved = family_view(analysis, kind, fitted_only=True)
+        evidence = posterror(saved, kind)
+        for row in reports:
+            row["posterror"] = json_value(evidence.get(row["Dataset"], verdict(analysis.posterror_qc, None)))
     for warning in caught:
         warnings.warn(warning.message, stacklevel=2)
     return reports
@@ -156,20 +162,24 @@ def reports(
     fit_sigma=False,
 ) -> list[dict[str, Any]]:
     """Reclassify selected fits without changing submission history."""
-    if stage not in ("all", "prefit", "postfit") or kind not in (*KINDS, "all"):
+    if stage not in ("all", "prefit", "postfit", "posterror") or kind not in (*KINDS, "all"):
         raise ToolError("Unknown QC stage or fit kind.")
     if detail not in ("summary", "parameters", "curves", "full"):
         raise ToolError("Unknown QC detail level.")
     names = select_datasets(analysis, datasets)
     show_pre = stage in ("all", "prefit")
     show_post = stage in ("all", "postfit")
+    show_error = stage in ("all", "posterror")
     if show_pre:
         preview = prefit(analysis, names, steady_state_model, fit_sigma, detail)
     rows = []
     for family in KINDS if kind == "all" else [kind]:
-        if show_post:
+        if show_post or show_error:
             view = family_view(analysis, family, fitted_only=True, names=names)
+        if show_post:
             checks = _postfit(view, family, detail)
+        if show_error:
+            uncertainty = posterror(view, family, detail)
         for name in names:
             submission = getattr(analysis.fittings[name], "_mcp_submissions", {}).get(family)
             original = submission.report if submission else {}
@@ -184,5 +194,7 @@ def reports(
                         if detail == "full"
                         else {key: original[key] for key in ("model", "force", "reasons", "excluded_curves", "postfit")}
                     )
+            if show_error:
+                row["posterror"] = uncertainty.get(name, verdict(analysis.posterror_qc, None))
             rows.append(row)
     return json_value(rows)

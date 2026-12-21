@@ -10,7 +10,7 @@ import numpy as np
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 
 from ._fit_state import family_view
-from . import _qc
+from . import _qc, _uncertainty
 from datetime import datetime
 from typing import Any, Literal
 
@@ -1427,45 +1427,79 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     return _qc.response(base_message.strip() + ".", outcomes, structured)
 
 @mcp.tool()
-async def calc_leave_one_out_errors() -> str:
+async def calc_leave_one_out_errors(
+    datasets: list[str] | None = None, structured: bool = False
+) -> str | dict[str, Any]:
+    """Refit kinetic curves with one omission at a time for selected datasets.
+
+    Request structured=True for per-dataset outcomes and combined post-error
+    QC. With one fitted curve, use calc_rss_errors instead.
     """
-    Calculate the errors of the fitted parameters, e.g., Kd and k_off, using the leave-one-out method.
-    Briefly, for each fitting object (Sample ID), we do n-fits, where n is the total number of curves,
-    leaving one curve out each time. Afterwards, the parameter value plus/minus error is available through
-    get_leave_one_out_results
-    """
+    selected = _qc.select_datasets(PY_KINETICS, datasets)
+    rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
 
-    view = family_view(PY_KINETICS, "kinetics", fitted_only=True, activate=True)
-    ok_fits, bad_fits = view.calculate_leave_one_out_errors()
+    def names(status):
+        return ", ".join(row["Dataset"] for row in rows if row["status"] == status) or "none"
 
-    # PyKinGenie returns the fitter objects; report their dataset names.
-    def names(fits):
-        found = [name for name, fit in PY_KINETICS.fittings.items() if any(fit is f for f in fits)]
-        return ", ".join(found) if found else "none"
-
-    return (
+    message = (
         f"Leave-one-out error calculation completed. "
-        f"Successful fits: {names(ok_fits)}. "
-        f"Failed fits: {names(bad_fits)}."
+        f"Successful fits: {names('completed')}. Failed fits: {names('failed')}."
     )
+    for row in rows:
+        if row["status"] in ("skipped", "not_applicable"):
+            message += f" {row['Dataset']}: {row['reason']}"
+    if structured:
+        return {"message": message, "datasets": _qc.json_value(rows)}
+    return message
+
 
 @mcp.tool()
-def get_leave_one_out_results() -> list[dict[str, Any]]: 
-    
-    """
-    Return PyKinGenie leave-one-out results as JSON records.
+def get_leave_one_out_results(
+    datasets: list[str] | None = None, detail: Literal["summary", "omissions", "full"] = "summary"
+) -> list[dict[str, Any]]:
+    """Read saved kinetic LOO summaries or per-trace omissions without calculating.
 
-    Returns
-    -------
-    str
-        A JSON string representing the fitting results.
+    Summary preserves the original Name and parameter columns. Omissions
+    include failed refits, reasons, trace, cycle, group and injected dose.
+    Full returns both tables and the last calculation outcome per dataset.
     """
+    if detail not in ("summary", "omissions", "full"):
+        raise ToolError(f"Unknown leave-one-out detail {detail!r}.")
+    names = _qc.select_datasets(PY_KINETICS, datasets)
     results = []
-    for name, fit in family_view(PY_KINETICS, "kinetics", fitted_only=True).fittings.items():
-        table = getattr(fit, "df_fit_loo", None)
-        if table is not None:
-            results.extend(json.loads(table.assign(Name=name).to_json(orient="records")))
-    return results
+    for name, fit in family_view(PY_KINETICS, "kinetics", names=names, fitted_only=True).fittings.items():
+        summary = getattr(fit, "df_fit_loo", None)
+        omissions = getattr(fit, "df_fit_loo_details", None)
+        if detail == "full":
+            attempt = fit._mcp_submissions["kinetics"].calculations.get("loo")
+            if attempt or summary is not None or omissions is not None:
+                results.append({"Dataset": name, "summary": summary, "omissions": omissions, "calculation": attempt})
+        else:
+            table = summary if detail == "summary" else omissions
+            if table is not None:
+                results.extend(table.assign(Name=name).to_dict(orient="records"))
+    return _qc.json_value(results)
+
+
+@mcp.tool()
+async def calc_rss_errors(datasets: list[str] | None = None) -> list[dict[str, Any]]:
+    """Calculate kinetic 95% profile-RSS intervals using each fit's original settings.
+
+    This can be expensive. Returns per-dataset outcomes and combined post-error
+    QC. Use get_rss_results to read intervals. Steady-state fits already include them.
+    """
+    names = _qc.select_datasets(PY_KINETICS, datasets)
+    return _qc.json_value(_uncertainty.calculate(PY_KINETICS, names, "rss"))
+
+
+@mcp.tool()
+def get_rss_results(
+    kind: Literal["kinetics", "steady_state", "all"] = "kinetics", datasets: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting."""
+    names = _qc.select_datasets(PY_KINETICS, datasets)
+    return _qc.json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))
+
 
 @mcp.tool()
 def get_kinetics_fitting_results() -> list[dict[str, Any]]:
@@ -1497,7 +1531,7 @@ def get_kinetics_fitting_results() -> list[dict[str, Any]]:
 
 @mcp.tool()
 def get_qc_results(
-    stage: Literal["all", "prefit", "postfit"] = "all",
+    stage: Literal["all", "prefit", "postfit", "posterror"] = "all",
     datasets: list[str] | None = None,
     detail: Literal["summary", "parameters", "curves", "full"] = "summary",
     kind: Literal["all", "kinetics", "steady_state"] = "all",
@@ -1509,6 +1543,8 @@ def get_qc_results(
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
+    Post-error QC reads recorded LOO and RSS evidence only. Missing evidence
+    is not_evaluated. No stage starts a fit or estimates uncertainty.
     """
     return _qc.reports(PY_KINETICS, stage=stage, datasets=datasets, detail=detail,
                        kind=kind, steady_state_model=steady_state_model, fit_sigma=fit_sigma)
@@ -1532,8 +1568,9 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     rows = []
     qc = {}
     if include_qc:
-        for row in _qc.reports(PY_KINETICS, stage="postfit"):
-            qc[row["Dataset"], row["kind"]] = {"postfit": row["postfit"]["flag"]}
+        for stage in ("postfit", "posterror"):
+            for row in _qc.reports(PY_KINETICS, stage=stage):
+                qc.setdefault((row["Dataset"], row["kind"]), {})[stage] = row[stage]["flag"]
     views = (
         ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
         ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),

@@ -12,6 +12,7 @@ class Submission:
 
     key: str | None
     report: dict = field(default_factory=dict)
+    calculations: dict = field(default_factory=dict)
 
 
 def record_submission(analysis, kind):

@@ -1,0 +1,150 @@
+import json
+from copy import deepcopy
+
+import numpy as np
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from mcp_pykingenie.tools import _pykingenie as kg
+from mcp_pykingenie.tools import update_qc_config
+from mcp_pykingenie.tools._qc import json_value
+
+
+def uncertainty(kind="kinetics", detail="summary"):
+    [row] = kg.get_qc_results(stage="posterror", kind=kind, detail=detail)
+    return row["posterror"]
+
+
+@pytest.mark.asyncio
+async def test_loo_then_rss_combines_only_saved_evidence(prepared, monkeypatch):
+    assert kg.get_leave_one_out_results() == []
+    await kg.run_kinetics_fitting(linked_smax=True)
+    before = kg.get_kinetics_fitting_results()
+    assert kg.get_leave_one_out_results() == []
+    assert kg.get_rss_results() == []
+    assert uncertainty()["flag"] == "not_evaluated"
+    assert uncertainty()["checks"] == {}
+    [loo] = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
+    assert loo["status"] == "completed"
+    assert set(loo["posterror"]["checks"]) == {"loo_coverage", "loo_robustness", "loo_influence"}
+    omissions = kg.get_leave_one_out_results(detail="omissions")
+    assert [row["Trace"] for row in omissions] == list(range(1, 8))
+    assert {"Smax_ID", "Cycle_ID", "Status", "Reason"} <= omissions[0].keys()
+    [rss] = await kg.calc_rss_errors()
+    assert rss["status"] == "completed"
+    assert len(rss["posterror"]["checks"]) == 4
+    [profiles] = kg.get_rss_results()
+    assert all(row["Bound factors"] for row in profiles["intervals"])
+    [params] = kg.get_fitting_parameters(include_qc=True)
+    assert params["QC"]["posterror"] == rss["posterror"]["flag"]
+    [direct] = prepared.classify_posterror_qc().values()
+    [steady] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
+    assert set(steady["posterror"]["checks"]) == {"rss_precision"}
+    assert {row["kind"] for row in kg.get_rss_results(kind="all")} == {"kinetics", "steady_state"}
+
+    def never(*args, **kwargs):
+        pytest.fail("Reading diagnostics or changing thresholds must not run a calculation")
+
+    fit = next(iter(prepared.fittings.values()))
+    for attr in ("calculate_ci95", "calc_leave_one_out_errors", "fit_one_site_assoc_and_disso"):
+        monkeypatch.setattr(type(fit), attr, never)
+    data = uncertainty(detail="full")
+    assert data["parameters"] == json_value(direct["parameters"])
+    assert data["flag"] == direct["flag"]
+    assert data["endpoints"] == profiles["intervals"]
+    assert data["most_influential"] and data["omissions"]
+    assert kg.get_leave_one_out_results(detail="omissions") == omissions
+    assert kg.get_kinetics_fitting_results() == before
+    json.dumps(data, allow_nan=False)
+    update_qc_config("posterror", {"rss_width_warn": 1, "rss_width_fail": 1.00001})
+    assert uncertainty()["checks"]["rss_precision"] == "fail"
+    assert kg.get_rss_results() == [profiles]
+    update_qc_config("posterror", enabled=False)
+    assert uncertainty()["flag"] == "disabled"
+    assert kg.get_rss_results() == [profiles]
+
+
+@pytest.mark.asyncio
+async def test_single_curve_uses_rss_only(prepared, monkeypatch):
+    rows = kg.obtain_sample_info_table()[:1]
+    rows[0]["Select"] = True
+    kg.initiate_fitting_datasets(rows)
+    await kg.run_kinetics_fitting()
+    fit = next(iter(prepared.fittings.values()))
+    monkeypatch.setattr(fit, "calc_leave_one_out_errors", lambda: pytest.fail("LOO unavailable"))
+    [loo] = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
+    assert loo["status"] == "not_applicable" and "calc_rss_errors" in loo["reason"]
+    assert not loo["posterror"]["loo_applicable"]
+    assert kg.get_leave_one_out_results() == []
+    [rss] = await kg.calc_rss_errors()
+    assert rss["status"] == "completed"
+    assert set(uncertainty()["checks"]) == {"rss_precision"}
+
+
+@pytest.mark.asyncio
+async def test_failed_profile_is_isolated_and_preserves_original_fit(prepared, monkeypatch):
+    fit = next(iter(prepared.fittings.values()))
+    prepared.add_fitting(deepcopy(fit), "other")
+    await kg.run_kinetics_fitting(linked_smax=True)
+    params = kg.get_fitting_parameters()
+    quality = kg.get_qc_results(stage="postfit")
+    with pytest.raises(ToolError, match="Unknown datasets"):
+        await kg.calc_rss_errors(datasets=["other", "absent"])
+    assert not kg.get_rss_results()
+
+    def fail(**kwargs):
+        raise RuntimeError("optimizer stopped")
+
+    monkeypatch.setattr(fit, "calculate_ci95", fail)
+    failed, good = await kg.calc_rss_errors()
+    assert failed["status"] == "failed" and "optimizer stopped" in failed["reason"]
+    assert failed["posterror"]["flag"] == "not_evaluated"
+    assert good["status"] == "completed"
+    [previous] = kg.get_rss_results(datasets=["other"])
+    monkeypatch.setattr(prepared.fittings["other"], "calculate_ci95", fail)
+    [retry] = await kg.calc_rss_errors(datasets=["other"])
+    assert retry["status"] == "failed" and retry["previous_evidence_retained"]
+    [retained] = kg.get_rss_results(datasets=["other"])
+    assert retained["intervals"] == previous["intervals"]
+    assert retained["calculation"]["status"] == "failed"
+    assert kg.get_fitting_parameters() == params
+    assert kg.get_qc_results(stage="postfit") == quality
+
+
+@pytest.mark.asyncio
+async def test_missing_endpoints_secondary_roles_and_bound_retries(prepared):
+    await kg.run_steady_state_fitting("two_to_one", fit_sigma=True)
+    fit = next(iter(prepared.fittings.values()))
+    # Keep the model's real roles and make endpoint conditions deterministic across solvers.
+    data = fit.df_fit_ci95_details
+    data.loc[0, ["95% CI lower", "95% CI upper"]] = [fit.params[0] * 0.9, fit.params[0] * 1.1]
+    data.loc[0, ["Lower status", "Upper status"]] = "resolved"
+    data.loc[1, ["Lower status", "Lower reason"]] = ["target_not_reached", "No RSS crossing"]
+    data.loc[1, "95% CI lower"] = np.nan
+    fit.save_fit_result()
+    report = uncertainty("steady_state", "full")
+    assert report["flag"] == "warn"
+    sigma = report["diagnostics"]["rss_precision"]["parameters"][1]
+    assert sigma["Role"] == "secondary" and sigma["Flag"] == "fail"
+    endpoint = report["endpoints"][1]
+    assert endpoint["95% CI lower"] is None
+    assert endpoint["Lower reason"] == "No RSS crossing" and endpoint["Bound factors"]
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.asyncio
+async def test_failed_omission_keeps_trace_and_reason(prepared):
+    await kg.run_kinetics_fitting()
+    await kg.calc_leave_one_out_errors()
+    fit = next(iter(prepared.fittings.values()))
+    table = fit.df_fit_loo_details
+    table.loc[0, ["Status", "Reason"]] = ["failed", "No convergence"]
+    table.loc[0, ["Kd [µM]", "k_off [1/s]"]] = np.nan
+    fit.save_fit_result()
+    [data] = kg.get_leave_one_out_results(detail="full")
+    first = data["omissions"][0]
+    assert first["Status"] == "failed" and first["Trace"] == 1 and first["Reason"] == "No convergence"
+    assert first["Kd [µM]"] is None
+    await kg.run_kinetics_fitting()
+    assert not kg.get_leave_one_out_results(detail="full")
+    assert uncertainty()["flag"] == "not_evaluated"
