@@ -113,7 +113,12 @@ copy or an average preserves the existing fits.
 
 To omit an injection from a single-cycle fit, keep its row in the sample table
 and set ``Select`` to false. This preserves the injection order while excluding
-its measured signals from the fit.
+its measured signals from the fit. Every injection in a selected cycle needs
+a finite, nonnegative concentration, including the first injection and any
+linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
+An unknown dose could change whether PyKinGenie fits the starting occupancy
+after a gap. Correct the reported row and retry preparation. A rejected
+selection leaves the existing fits intact.
 
 .. list-table::
    :header-rows: 1
@@ -270,6 +275,14 @@ later under ``submission`` in ``get_qc_results``.
 The pre-fit preview lists proposed steady-state exclusions. A forced fit
 can override that recommendation. PyKinGenie's post-fit verdict is reported
 separately and can be ``pass`` even when a trace was omitted.
+
+If reclassification fails for one dataset and fit family, ``get_qc_results``
+returns ``postfit.flag = "not_evaluated"`` and explains why in
+``postfit.reasons``. The other fits remain available. The original
+``submission.postfit`` stays unchanged. With ``include_qc=true``,
+``get_fitting_parameters`` includes the same reason in ``QC.postfit_reasons``.
+If only a detailed diagnostic fails, check its own ``flag`` and ``reasons``,
+for example ``postfit.bounds.reasons``. The overall verdict still applies.
 
 The structured response includes the applicable fit options in ``settings``.
 For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
