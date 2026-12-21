@@ -1602,6 +1602,8 @@ async def calc_rss_errors(datasets: list[str] | None = None) -> list[dict[str, A
 
     This can be expensive. Returns per-dataset outcomes and combined post-error
     QC. Use get_rss_results to read intervals. Steady-state fits already include them.
+    A failed retry preserves earlier RSS results for this fit. An incomplete
+    profile replaces them and includes diagnostics for unresolved endpoints.
     """
     names = _qc.select_datasets(PY_KINETICS, datasets)
     return _qc.json_value(_uncertainty.calculate(PY_KINETICS, names, "rss"))
@@ -1614,6 +1616,8 @@ def get_rss_results(
     """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting.
 
     Snapshots preserve the uncertainty QC verdict and settings at each RSS calculation.
+    Read calculation for the latest attempt's status and reason. If it failed,
+    retained_snapshot_id identifies the earlier profile still in use.
     """
     names = _qc.select_datasets(PY_KINETICS, datasets)
     return _qc.json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))

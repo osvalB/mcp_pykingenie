@@ -252,6 +252,17 @@ normally. If LOO eligibility cannot be determined, only that dataset's
 LOO calculation is skipped. The parameter reader also includes the reason
 in ``QC.posterror_reasons`` when you request ``include_qc=true``.
 
+If RSS profiling raises an error or returns no endpoint records,
+``get_rss_results()`` reports the failed attempt in ``calculation`` with its
+reason. When ``previous_evidence_retained`` is true, ``intervals`` still holds
+the profile identified by ``calculation.retained_snapshot_id``. Current QC
+uses those retained results. The failed attempt has its own snapshot.
+If no earlier profile exists for this fit, ``intervals`` is empty.
+
+An ``incomplete`` profile has endpoint records. It replaces the previous
+profile, including when a limit could not be resolved. Inspect each
+endpoint's status and reason before reporting limits.
+
 If a leave-one-out retry yields no usable estimates, the latest usable
 results for that kinetic fit still contribute to QC. Call
 ``get_leave_one_out_results(detail="full")`` to compare the retained
