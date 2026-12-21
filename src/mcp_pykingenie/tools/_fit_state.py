@@ -11,16 +11,17 @@ class Submission:
     """One fit family on one generated fitter. No key means the batch produced no fit."""
 
     key: str | None
+    qc_config: dict
     report: dict = field(default_factory=dict)
     calculations: dict = field(default_factory=dict)
 
 
-def record_submission(analysis, kind):
-    """Index only current results. Regeneration drops the index along with its fitter."""
+def record_submission(analysis, kind, qc_config):
+    """Index current results and share one QC snapshot across the batch."""
     field = "fit_params_ss" if kind == "steady_state" else "fit_params_kinetics"
     for fit in analysis.fittings.values():
         key = fit.save_fit_result() if getattr(fit, field) is not None else None
-        vars(fit).setdefault("_mcp_submissions", {})[kind] = Submission(key)
+        vars(fit).setdefault("_mcp_submissions", {})[kind] = Submission(key, qc_config)
 
 
 def family_view(analysis, kind, *, fitted_only=False, activate=False, names=None):

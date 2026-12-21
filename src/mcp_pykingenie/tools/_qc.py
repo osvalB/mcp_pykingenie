@@ -3,11 +3,13 @@
 import math
 import warnings
 from copy import copy
+from dataclasses import asdict
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
+from pykingenie.utils.observations import observed_mask
 
 from ._fit_state import family_view, record_submission
 from ._uncertainty import posterror
@@ -77,8 +79,96 @@ def verdict(config, result):
     return result or {"flag": "not_evaluated", "reasons": []}
 
 
+def stage_settings(analysis, stage):
+    """Capture the analyzer settings, including resolved model-specific RSS limits."""
+    config = getattr(analysis, f"{stage}_qc")
+    if config is False:
+        return {"enabled": False, "settings": None}
+    data = {"enabled": True, "settings": asdict(config)}
+    if stage == "posterror":
+        data["rss_width_limits"] = {
+            model: dict(zip(("warn", "fail"), config.rss_width_limits(one_to_one=plain), strict=True))
+            for model, plain in (("plain_one_to_one", True), ("other", False))
+        }
+    return data
+
+
+def _fit_settings(options):
+    """Keep the MCP names for options used by the requested model and region."""
+    model = options["fitting_model"]
+    settings = {"fit_sigma": options["fit_sigma"]} if model == "two_to_one" else {}
+    if "fitting_region" not in options:
+        return settings  # Steady-state fit.
+    region = options["fitting_region"]
+    settings["fitting_region"] = region
+    if region != "dissociation":
+        settings["linked_smax"] = options["shared_smax"]
+        if model == "one_to_one":
+            settings["compute_k_obs"] = options["compute_k_obs"]
+    if model == "one_to_one_if":
+        settings["fit_signal_ratio"] = options["fit_signal_ratio"]
+    if model == "two_to_one_heterogeneous_ligand":
+        settings.update(Kd1_values=options["Kd1_values"], Kd2_values=options["Kd2_values"])
+    return json_value(settings)
+
+
+def _curve_exclusions(fit, region):
+    """Yield one-based traces with no contribution to a completed fit."""
+    if region == "steady_state":
+        # Only the equilibrium exclusions are recorded in steady_state_excluded.
+        # Even forced fits omit curves without a measured association response.
+        excluded = set(fit.steady_state_excluded)
+        for i, (time, signal) in enumerate(zip(fit.time_assoc_lst, fit.assoc_lst, strict=True)):
+            if i + 1 in excluded:
+                yield i + 1, "Association did not reach equilibrium"
+            elif not observed_mask(time, signal).any():
+                yield i + 1, "No finite association observations"
+        return
+
+    if region == "dissociation":
+        # PyKinGenie leaves S0 missing at each skipped wash's original index.
+        # Low signal or unscored nRMSE alone does not imply an exclusion.
+        for i in np.flatnonzero(fit.fit_params_kinetics["S0"].isna()):
+            time, signal = fit.time_disso_lst_subset[i], fit.disso_lst_subset[i]
+            if observed_mask(time, signal, fit.trim_time).any():
+                yield i + 1, "All retained dissociation responses are zero"
+            elif observed_mask(time, signal).any():
+                yield i + 1, "No finite dissociation observations remain after trimming"
+            else:
+                yield i + 1, "No finite dissociation observations in the fit window"
+        return
+
+    for i, (time, signal) in enumerate(zip(fit.time_assoc_lst, fit.assoc_lst, strict=True)):
+        if observed_mask(time, signal, fit.trim_time).any():
+            continue
+        if region == "association":
+            if observed_mask(time, signal).any():
+                yield i + 1, "No finite association observations remain after trimming"
+            else:
+                yield i + 1, "No finite association observations in the fit window"
+        elif not observed_mask(fit.time_disso_lst[i], fit.disso_lst[i], fit.trim_time).any():
+            yield i + 1, "No finite observations in either phase of the fit window"
+
+
+def _dataset_warnings(names, caught):
+    """Match PyKinGenie's name prefix once, even when a name contains ': '."""
+    reasons = {name: [] for name in names}
+    prefixes = sorted(((f"{name}: ", name) for name in reasons), key=lambda pair: len(pair[0]), reverse=True)
+    for warning in caught:
+        message = str(warning.message)
+        for prefix, name in prefixes:
+            if message.startswith(prefix):
+                reasons[name].append(message.removeprefix(prefix))
+                break
+    return reasons
+
+
 def submit(analysis, kind, force, **options):
     """Record the actual batch outcome, independently of post-fit quality."""
+    if not analysis.fittings_names:
+        raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
+    qc_config = {stage: stage_settings(analysis, stage) for stage in ("prefit", "postfit", "posterror")}
+    settings = _fit_settings(options)
     steady = kind == "steady_state"
     model = options["fitting_model"] if steady else "one_to_one"
     preview = prefit(analysis, analysis.fittings_names, model, steady and options["fit_sigma"])
@@ -86,27 +176,35 @@ def submit(analysis, kind, force, **options):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)
         run(force=force, **options)
-    record_submission(analysis, kind)
+    record_submission(analysis, kind, qc_config)
+    warnings_by_dataset = _dataset_warnings(analysis.fittings, caught)
     reports = []
     for name, fit in analysis.fittings.items():
         current = fit._mcp_submissions[kind]
         eligibility = preview[name]
         blocked = eligibility[kind] == "blocked" and not force
-        reasons = [str(w.message).removeprefix(f"{name}: ") for w in caught if str(w.message).startswith(f"{name}: ")]
+        reasons = warnings_by_dataset[name]
         if steady and fit.is_single_cycle:
             blocked = True
             reasons.append("Single-cycle data support kinetics only.")
         if blocked and not reasons:
             reasons.append(eligibility["reasons"][kind])
         status = "converged" if current.key else "blocked" if blocked else "failed"
+        selected = len(fit.lig_conc_lst)
+        region = "steady_state" if steady else options["fitting_region"]
+        omissions = list(_curve_exclusions(fit, region)) if current.key else []
         current.report = json_value(
             {
                 "model": options["fitting_model"],
+                "settings": settings if steady else {**settings, "trim_time": fit.trim_time},
                 "force": force,
                 "fit_status": status,
                 "reasons": reasons,
                 "prefit": eligibility,
-                "excluded_curves": list(fit.steady_state_excluded) if steady and current.key else [],
+                "selected_curves": selected,
+                "fitted_curves": selected - len(omissions) if current.key else None,
+                "excluded_curves": [trace for trace, _ in omissions],
+                "exclusion_details": [{"trace": trace, "reason": reason} for trace, reason in omissions],
                 "postfit": verdict(analysis.postfit_qc, analysis.postfit_qc_results.get(name)),
             }
         )
@@ -122,14 +220,25 @@ def submit(analysis, kind, force, **options):
 
 
 def response(message, reports, structured):
-    """Keep legacy success text and make incomplete batches and overrides visible."""
-    if structured:
-        return {"message": message, "datasets": reports}
+    """Show fit status and the separate PyKinGenie verdict for every dataset."""
+    lines = [message]
     for row in reports:
+        status = row["fit_status"] + (" (force=True)" if row["force"] else "")
+        qc = row["postfit"]
+        line = f"{row['Dataset']} — Fit {status}. Post-fit QC = {qc['flag']}"
+        if qc["reasons"]:
+            line += f" ({', '.join(qc['reasons'])})"
+        line += "."
         if row["force"] or row["fit_status"] != "converged":
-            status = row["fit_status"] + (" (force=True)" if row["force"] else "")
-            message += f"\n{row['Dataset']}: {status}. " + " ".join(row["reasons"])
-    return message.rstrip()
+            for reason in row["reasons"]:
+                line += f" {reason}"
+        if row["exclusion_details"]:
+            line += f" Used {row['fitted_curves']} of {row['selected_curves']} curves."
+            for entry in row["exclusion_details"]:
+                line += f" Excluded trace {entry['trace']} ({entry['reason']})."
+        lines.append(line)
+    message = "\n".join(lines)
+    return {"message": message, "datasets": json_value(reports)} if structured else message
 
 
 def _postfit(view, kind, detail):
@@ -190,9 +299,9 @@ def reports(
                 row["postfit"] = verdict(analysis.postfit_qc, checks.get(name))
                 if original:
                     row["submission"] = (
-                        original
+                        {**original, "qc_config": submission.qc_config}
                         if detail == "full"
-                        else {key: original[key] for key in ("model", "force", "reasons", "excluded_curves", "postfit")}
+                        else {key: value for key, value in original.items() if key not in ("prefit", "fit_status")}
                     )
             if show_error:
                 row["posterror"] = uncertainty.get(name, verdict(analysis.posterror_qc, None))

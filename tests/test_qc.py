@@ -4,8 +4,10 @@ from copy import deepcopy
 import numpy as np
 import pandas as pd
 import pytest
+from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
+from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
 from mcp_pykingenie.tools import check_kinetics_fit_rmse, get_qc_config, reset_qc_config, update_qc_config
 from mcp_pykingenie.tools._qc import json_value
@@ -61,13 +63,73 @@ def test_invalid_updates_are_atomic(stage, settings):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["run_kinetics_fitting", "run_steady_state_fitting"])
+@pytest.mark.parametrize("structured", [False, True])
+async def test_empty_fitting_batch_returns_actionable_error(tool, structured):
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, {"structured": structured})
+        assert result.is_error
+        assert "initiate_fitting_datasets" in result.content[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["run_kinetics_fitting", "run_steady_state_fitting"])
+@pytest.mark.parametrize("flag", ["pass", "warn", "fail", "disabled"])
+async def test_default_fit_text_reports_actual_postfit_qc_and_reasons(prepared, tool, flag):
+    if flag == "disabled":
+        update_qc_config("postfit", enabled=False)
+    elif flag != "pass":
+        update_qc_config(
+            "postfit",
+            {"rmse_warn_threshold_percent": 0.0001, "rmse_fail_threshold_percent": 0.0002 if flag == "fail" else None},
+        )
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, {})
+        assert not result.is_error
+        text = result.content[0].text
+    assert f"wt - imd — Fit converged. Post-fit QC = {flag}" in text
+    if flag != "disabled":
+        verdict = prepared.postfit_qc_results["wt - imd"]
+        assert verdict["flag"] == flag
+        for reason in verdict["reasons"]:
+            assert reason in text
+    assert kg.get_fitting_parameters()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["kinetics", "steady_state"])
+async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
+    rows = kg.obtain_sample_info_table()[:8]
+    for i, row in enumerate(rows):
+        row["Select"] = True
+        row["SampleID"] = "Sample" if i < 5 else "Sample: control"
+    kg.initiate_fitting_datasets(rows)
+    submit = kg.run_kinetics_fitting if kind == "kinetics" else kg.run_steady_state_fitting
+    with pytest.warns(UserWarning, match="Sample: control: .*fit skipped") as caught:
+        response = await submit(structured=True)
+    good, control = response["datasets"]
+    assert good["Dataset"] == "Sample" and good["fit_status"] == "converged"
+    assert good["reasons"] == []
+    assert control["Dataset"] == "Sample: control" and control["fit_status"] == "blocked"
+    assert control["reasons"] == [str(caught[0].message).removeprefix("Sample: control: ")]
+    assert response["message"].count(control["reasons"][0]) == 1
+    saved = kg.get_qc_results(kind=kind, stage="postfit")
+    assert [row["submission"]["reasons"] for row in saved] == [[], control["reasons"]]
+
+
+@pytest.mark.asyncio
 async def test_report_mixed_batch_and_reclassify_without_fitting(prepared, monkeypatch):
     other = deepcopy(next(iter(prepared.fittings.values())))
     other.assoc_lst = [y * 0 for y in other.assoc_lst]
     prepared.add_fitting(other, "flat")
     update_qc_config("postfit", {"rmse_warn_threshold_percent": 0.0001, "rmse_fail_threshold_percent": 0.0002})
     with pytest.warns(UserWarning, match="skipped"):
-        good, blocked = (await kg.run_kinetics_fitting(structured=True))["datasets"]
+        response = await kg.run_kinetics_fitting(structured=True)
+    good, blocked = response["datasets"]
+    assert "wt - imd — Fit converged. Post-fit QC = fail" in response["message"]
+    assert good["postfit"]["reasons"][0] in response["message"]
+    assert "flat — Fit blocked. Post-fit QC = not_evaluated" in response["message"]
+    assert blocked["reasons"][0] in response["message"]
     assert good["fit_status"] == "converged" and good["postfit"]["flag"] == "fail"
     assert blocked["fit_status"] == "blocked" and blocked["reasons"]
     assert blocked["postfit"]["flag"] == "not_evaluated"
@@ -104,7 +166,9 @@ async def test_preview_model_forced_and_disabled_stages(prepared):
     update_qc_config("prefit", {"association_min_points": 100000})
     with pytest.warns(UserWarning, match="skipped"):
         assert "blocked" in await kg.run_kinetics_fitting()
-    [row] = (await kg.run_kinetics_fitting(force=True, structured=True))["datasets"]
+    forced = await kg.run_kinetics_fitting(force=True, structured=True)
+    [row] = forced["datasets"]
+    assert f"Fit converged (force=True). Post-fit QC = {row['postfit']['flag']}" in forced["message"]
     assert row["force"] and row["fit_status"] == "converged"
     assert row["prefit"]["kinetics"] == "blocked"
     assert row["postfit"]["flag"] in {"pass", "warn", "fail"}

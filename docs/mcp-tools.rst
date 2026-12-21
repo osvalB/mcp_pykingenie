@@ -94,7 +94,7 @@ Experiment Inspection
    * - ``list_experiment_names``
      - List all loaded experiment names.
    * - ``delete_experiment``
-     - Remove loaded experiments by name or 1-based index, e.g. after a wrong import. Existing fitting datasets are cleared.
+     - Remove loaded experiments by name or 1-based index. Only datasets that use a removed experiment are cleared.
    * - ``list_experiment_properties``
      - Get a property, such as ``sensor_names``, across experiments.
    * - ``list_experiment_attributes``
@@ -104,6 +104,16 @@ Experiment Inspection
 
 Data Processing
 ---------------
+
+Editing or deleting a sensor clears each fitting dataset that uses it, including
+both fit types, uncertainty estimates and QC results. This includes joint fits
+across experiments and sensors linked by explicit single-cycle injection history.
+Replacing an experiment clears fits that used its original sensors. Adding a
+copy or an average preserves the existing fits.
+
+To omit an injection from a single-cycle fit, keep its row in the sample table
+and set ``Select`` to false. This preserves the injection order while excluding
+its measured signals from the fit.
 
 .. list-table::
    :header-rows: 1
@@ -190,6 +200,37 @@ and bounds fields are cleared by passing an empty list.
 Fitting
 -------
 
+Both fitting tools report the fit status and post-fit QC verdict for each
+dataset, including ``pass``. A fit can converge with a ``warn`` or ``fail``
+verdict. The message includes the reasons, and the parameters remain
+available. The verdict is ``disabled`` if post-fit QC is off and
+``not_evaluated`` if it is on but no verdict is available. Generate datasets
+with ``initiate_fitting_datasets`` before calling either tool.
+
+Set ``structured=true`` on either fitting tool to see how many curves were
+selected (``selected_curves``) and how many contributed measurements
+(``fitted_curves``). Each completed fit lists omitted trace numbers in
+``excluded_curves`` (starting at 1) and gives the reasons in ``exclusion_details``.
+Blocked or failed attempts have a null fitted count. Read the same record
+later under ``submission`` in ``get_qc_results``.
+
+The pre-fit preview lists proposed steady-state exclusions. A forced fit
+can override that recommendation. PyKinGenie's post-fit verdict is reported
+separately and can be ``pass`` even when a trace was omitted.
+
+The structured response includes the applicable fit options in ``settings``.
+For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
+``compute_k_obs`` and ``trim_time`` in seconds. A dissociation-only fit
+records the region and trim time. The latest submission for each dataset
+and fit family retains these values, even for a blocked or failed attempt.
+
+Call ``get_qc_results(detail="full")`` to inspect ``submission.settings`` and
+``submission.qc_config``. The latter captures the enabled state and settings
+of all three QC stages at submission time, including model-specific RSS
+limits. Disabled stages have null settings. Later changes to thresholds
+leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
+see how the verdict changed. Regenerating datasets clears the saved records.
+
 .. list-table::
    :header-rows: 1
 
@@ -217,3 +258,62 @@ Fitting
      - Report whether fitting datasets, fitted kinetic curves, and fitted steady-state curves are available.
    * - ``get_export_data``
      - Return ``datasets``, ``kinetic-curves``, or ``steady-state-curves`` as records, without running a fit.
+   * - ``export_kingenie_surface_csv``
+     - Save measured or fitted sensorgrams as CSV files for reimport with PyKinGenie.
+
+Reloading exported sensorgrams
+------------------------------
+
+After generating fitting datasets, call ``export_kingenie_surface_csv`` with
+``export_type="raw"`` for the prepared measurements. Use ``export_type="fit"``
+after a kinetic fit that predicts both phases. Set ``dataset`` to export one
+dataset by name. The tool returns the path and trace numbers for each new file.
+Pass each path separately to ``import_binding_data``, or use PyKinGenie directly.
+
+.. code-block:: python
+
+   import pykingenie
+
+   analyzer = pykingenie.KineticsAnalyzer()
+   analyzer.load([path])
+   analyzer.merge_ligand_conc_df()
+   analyzer.generate_fittings(analyzer.combined_ligand_conc_df)
+
+The CSV uses ``Analyte_concentration_micromolar_constant`` for the phase
+concentration, which is zero during dissociation. To group points from both
+phases by injected dose, use ``Injection_concentration_micromolar``. The reader
+uses ``Smax`` as a group label. It carries no estimate of physical capacity.
+
+Independent injections from one dataset share a file. Each continuous
+single-cycle series gets its own file with one ``Cycle`` number per injection.
+An omitted injection splits a series. Check the returned warnings before
+refitting because the reader starts a new series at its first reading and
+cannot restore a previous starting occupancy. PyKinGenie assigns the sample
+name ``simulation`` on import. Restore the dataset names in the sample table
+before fitting multiple imported samples together.
+
+For a refit with recorded phase boundaries, check the first CSV row for
+``KineticsFitter_options``. The standard reader ignores this optional field.
+When present, pass its JSON values to PyKinGenie after loading the traces
+as above. This restores the recorded timing, trim and any requirement to
+estimate initial occupancy. Use the same model and fitting settings as before.
+
+.. code-block:: python
+
+   import json
+   import pandas as pd
+
+   options = json.loads(pd.read_csv(path, nrows=1).at[0, "KineticsFitter_options"])
+   traces = analyzer.fittings["simulation"]
+   restored = pykingenie.KineticsFitter(
+       traces.time_assoc_lst, traces.assoc_lst, traces.lig_conc_lst,
+       traces.time_disso_lst, traces.disso_lst, smax_id=traces.smax_id,
+       name_lst=traces.names, cycle_id=traces.cycle_id, **options,
+   )
+   restored.get_steady_state()
+   analyzer.add_fitting(restored, "simulation")
+
+The files omit excluded signals, instrument settings, fit parameters and
+QC results. The JSON tools keep their existing
+conventions. ``get_export_data`` labels both phases with the injected dose,
+while ``create_export_df`` reports phase concentration and injected dose separately.
