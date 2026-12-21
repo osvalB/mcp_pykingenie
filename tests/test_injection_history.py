@@ -185,3 +185,77 @@ def test_invalid_omitted_dose_in_another_acquisition_on_same_sensor_is_ignored(i
     fit = kg.PY_KINETICS.fittings["AE.A244"]
     assert len(fit.assoc_lst) == len(injections) - 2
     assert fit.initial_state_traces == ()
+
+
+@pytest.mark.asyncio
+async def test_excluded_first_experiment_validation_preserves_fit_through_mcp(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0]["Select"] = False
+    del injections[0]["Experiment"]  # Can be inferred unambiguously.
+    kg.initiate_fitting_datasets(injections)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert fit.initial_state_traces == (0,)
+    params = kg.get_fitting_parameters()
+    assert params
+
+    async with Client(mcp) as client:
+        for value in ("carterra_typo", None, "", "  ", 42, ["carterra"]):
+            injections[0]["Experiment"] = value
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": injections})
+            assert result.is_error, value
+            message = result.content[0].text
+            assert "Sample row 1" in message and "Experiment" in message and "selected cycle" in message
+            assert kg.PY_KINETICS.fittings["AE.A244"] is fit
+            assert kg.get_fitting_parameters() == params
+
+
+@pytest.mark.parametrize("dose", [0, 0.1, None])
+def test_invalid_experiment_on_excluded_injection_in_inferred_cycle(injections, dose):
+    injections[4].update(Select=False, Experiment="typo")
+    injections[4][DOSE] = dose
+    with pytest.raises(ToolError, match="Sample row 5: .*Experiment"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_invalid_experiment_on_excluded_injection_linked_across_sensors(injections):
+    kg.align_association("carterra", sensor_names=["single_cycle"], in_place=False, new_names=True)
+    other = kg.PY_KINETICS.experiments["carterra"].sensor_names[-1]
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0].update(Sensor=other, Select=False, Experiment=None)
+    with pytest.raises(ToolError, match="Sample row 1: .*Experiment"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_ambiguous_excluded_experiment_requires_a_name_only_in_selected_cycle(injections):
+    kg.PY_KINETICS.add_experiment(copy(kg.PY_KINETICS.experiments["carterra"]), "other")
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0]["Select"] = False
+    del injections[0]["Experiment"]
+    with pytest.raises(ToolError, match="Sample row 1: .*Experiment"):
+        kg.initiate_fitting_datasets(injections)
+    injections[0]["Cycle_ID"] = 1
+    kg.initiate_fitting_datasets(injections)
+    assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == ()
+
+
+@pytest.mark.parametrize("change", [{"Cycle_ID": 1}, {"SampleID": "other"}, {"Experiment": "other"}])
+def test_excluded_experiment_outside_selected_explicit_cycle_is_ignored(injections, change):
+    kg.PY_KINETICS.add_experiment(copy(kg.PY_KINETICS.experiments["carterra"]), "other")
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0].update(Select=False, Experiment="typo")
+    injections[0].update(change)
+    kg.initiate_fitting_datasets(injections)
+    assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == ()
+
+
+def test_invalid_experiment_in_unrelated_acquisition_on_same_sensor_is_ignored(injections):
+    kg.PY_KINETICS.experiments["carterra"].df_steps.at[4, "Type"] = "BASELINE"
+    for row in injections[:2]:
+        row.update(Select=False, Experiment="typo")
+    kg.initiate_fitting_datasets(injections)
+    assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == ()

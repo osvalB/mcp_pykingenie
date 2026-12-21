@@ -116,9 +116,12 @@ and set ``Select`` to false. This preserves the injection order while excluding
 its measured signals from the fit. Every injection in a selected cycle needs
 a finite, nonnegative concentration, including the first injection and any
 linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
-An unknown dose could change whether PyKinGenie fits the starting occupancy
-after a gap. Correct the reported row and retry preparation. A rejected
-selection leaves the existing fits intact.
+For every injection in a selected cycle, ``Experiment`` must name a loaded
+experiment. Omit the field only if the server can identify the experiment
+unambiguously. A blank, null or unknown name on an excluded row could hide
+a previous injection and make the fit assume an empty start. The server
+rejects these names before replacing any fits. Correct the reported row
+and retry preparation. Unrelated cycles do not block preparation.
 
 .. list-table::
    :header-rows: 1
