@@ -178,6 +178,13 @@ def _calculate_rss(view, fit):
 
 def calculate(analysis, names, method):
     """Report every requested dataset, including those without a current kinetic fit."""
+    if not names:
+        if analysis.fittings_names:
+            raise ToolError("No datasets selected. Specify at least one dataset or omit datasets to use all.")
+        raise ToolError(
+            "No fitting datasets are available. Run initiate_fitting_datasets followed by "
+            "run_kinetics_fitting before calculating uncertainty."
+        )
     rows = []
     config = stage_settings(analysis, "posterror")
     for name in names:

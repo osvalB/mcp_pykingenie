@@ -18,6 +18,31 @@ def uncertainty(kind="kinetics", detail="summary"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "options"),
+    [("calc_leave_one_out_errors", {}), ("calc_leave_one_out_errors", {"structured": True}), ("calc_rss_errors", {})],
+)
+async def test_uncertainty_without_datasets_returns_actionable_error(tool, options):
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, options)
+        assert result.is_error
+        message = result.content[0].text
+        assert "initiate_fitting_datasets" in message and "run_kinetics_fitting" in message
+    assert kg.get_leave_one_out_results(detail="full") == []
+    assert kg.get_rss_results() == []
+    assert kg.get_qc_results(stage="posterror") == []
+
+
+@pytest.mark.asyncio
+async def test_empty_selection_does_not_calculate_or_suggest_rebuilding_datasets(prepared):
+    await kg.run_kinetics_fitting()
+    for tool in (kg.calc_leave_one_out_errors, kg.calc_rss_errors):
+        with pytest.raises(ToolError, match="No datasets selected"):
+            await tool(datasets=[])
+    assert uncertainty(detail="full")["snapshots"] == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["run_steady_state_fitting", "calc_leave_one_out_errors"])
 @pytest.mark.parametrize("flag", ["pass", "warn", "fail", "disabled"])
 async def test_uncertainty_verdict_and_reasons_in_mcp_messages(prepared, tool, flag):

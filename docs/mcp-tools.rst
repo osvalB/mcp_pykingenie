@@ -213,6 +213,13 @@ A new kinetic fit shows ``not_evaluated`` until you run
 ``calc_leave_one_out_errors`` or ``calc_rss_errors``. If uncertainty QC is off,
 the verdict is ``disabled``.
 
+Both calculation tools require fitting datasets. Run
+``initiate_fitting_datasets`` followed by ``run_kinetics_fitting``.
+Omit ``datasets`` to select all datasets or provide at least one name.
+An empty selection is an error. A selected dataset without a current
+kinetic fit is reported as ``skipped``. Reading results is still allowed
+when no datasets exist.
+
 The fitting and LOO messages show the verdict for each dataset, including
 ``pass``, and identify the checks that contributed. A completed LOO calculation
 can still fail QC. If LOO fails to run, a verdict may still be available
