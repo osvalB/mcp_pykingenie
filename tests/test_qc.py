@@ -88,9 +88,13 @@ async def test_default_fit_text_reports_actual_postfit_qc_and_reasons(prepared, 
         assert not result.is_error
         text = result.content[0].text
     assert f"wt - imd — Fit converged. Post-fit QC = {flag}" in text
+    kind = "kinetics" if tool == "run_kinetics_fitting" else "steady_state"
+    [row] = kg.get_qc_results(kind=kind, stage="postfit")
+    assert row["submission"]["native_postfit"] == prepared.postfit_qc_results.get("wt - imd")
     if flag != "disabled":
         verdict = prepared.postfit_qc_results["wt - imd"]
         assert verdict["flag"] == flag
+        assert row["submission"]["postfit"] == verdict
         for reason in verdict["reasons"]:
             assert reason in text
     assert kg.get_fitting_parameters()
@@ -115,6 +119,7 @@ async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
     assert response["message"].count(control["reasons"][0]) == 1
     saved = kg.get_qc_results(kind=kind, stage="postfit")
     assert [row["submission"]["reasons"] for row in saved] == [[], control["reasons"]]
+    assert saved[1]["submission"]["native_postfit"] is None
 
 
 @pytest.mark.asyncio
