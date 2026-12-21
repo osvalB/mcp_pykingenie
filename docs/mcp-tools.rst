@@ -113,7 +113,12 @@ copy or an average preserves the existing fits.
 
 To omit an injection from a single-cycle fit, keep its row in the sample table
 and set ``Select`` to false. This preserves the injection order while excluding
-its measured signals from the fit.
+its measured signals from the fit. Every injection in a selected cycle needs
+a finite, nonnegative concentration, including the first injection and any
+linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
+An unknown dose could change whether PyKinGenie fits the starting occupancy
+after a gap. Correct the reported row and retry preparation. A rejected
+selection leaves the existing fits intact.
 
 .. list-table::
    :header-rows: 1
