@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.observations import observed_mask
 
 from ._fit_state import family_view, record_submission, stage_settings, verdict
+from ._kd_grids import check_dose_bounds
 from ._uncertainty import posterror, record_calculation, uncertainty_message
 
 KINDS = ("kinetics", "steady_state")
@@ -150,6 +151,8 @@ def submit(analysis, kind, force, **options):
     steady = kind == "steady_state"
     model = options["fitting_model"] if steady else "one_to_one"
     preview = prefit(analysis, analysis.fittings_names, model, steady and options["fit_sigma"])
+    if not steady and options["fitting_model"] == "two_to_one_heterogeneous_ligand":
+        check_dose_bounds(analysis.fittings, preview, force, options["Kd1_values"], options["Kd2_values"])
     run = analysis.submit_steady_state_fitting if steady else analysis.submit_kinetics_fitting
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)

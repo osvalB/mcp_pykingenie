@@ -312,6 +312,18 @@ limits. Disabled stages have null settings. Later changes to thresholds
 leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
 see how the verdict changed. Regenerating datasets clears the saved records.
 
+For ``two_to_one_heterogeneous_ligand`` kinetics, omit ``Kd1_values`` or
+``Kd2_values`` (or pass ``null``) to let PyKinGenie initialize that grid.
+Each explicit grid must be a nonempty list of finite, positive numbers in
+µM. With both grids supplied, at least one pair must satisfy ``Kd1 < Kd2``
+and ``Kd2 >= 10 * min(Kd1, lowest positive concentration / 10)`` for each
+dataset to be fitted. The two lists need not have equal lengths.
+
+The server checks explicit grids before starting the batch, including
+when ``force=true``. A rejected request leaves previous fits and their QC
+history intact. When either grid is automatic, PyKinGenie determines
+the available pairs during fitting.
+
 .. list-table::
    :header-rows: 1
 

@@ -11,6 +11,7 @@ from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 from ._fit_sources import invalidate_fits, record_sources, sensor_edits
 
 from ._fit_state import family_view
+from ._kd_grids import KdGrid, validate_grids
 from . import _qc, _uncertainty
 from datetime import datetime
 from typing import Any, Literal
@@ -1374,8 +1375,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                                fitting_region: str = 'association_dissociation',
                                linked_smax: bool = False,
                                fit_sigma: bool = False,
-                               Kd1_values: list[float] | None = None,
-                               Kd2_values: list[float] | None = None,
+                               Kd1_values: KdGrid | None = None,
+                               Kd2_values: KdGrid | None = None,
                                fit_signal_ratio: bool = False,
                                compute_k_obs: bool = True,
                                force: bool = False,
@@ -1415,9 +1416,12 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
         If True with ``'two_to_one'`` kinetic fitting, fit the shared
         cooperativity factor sigma.
     Kd1_values : list, optional
-        Candidate Kd1 values for the heterogeneous ligand grid search.
+        Heterogeneous-ligand Kd1 candidates in µM. Supply a nonempty list
+        of finite, positive numbers or null for automatic initialization.
     Kd2_values : list, optional
-        Candidate Kd2 values for the heterogeneous ligand grid search.
+        Kd2 candidates in µM, with the same rules as Kd1. Two explicit
+        grids must allow a pair with Kd1 < Kd2 within each dataset's bounds.
+        Invalid grids leave the previous fits and QC results intact.
     fit_signal_ratio : bool
         ``'one_to_one_if'`` only: fit a different signal for the induced
         complex than for the intermediate complex.
@@ -1449,6 +1453,9 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
             f"Fitting model '{fitting_model}' does not support region "
             f"'{fitting_region}'. Valid regions: {valid_regions_message}."
         )
+
+    if fitting_model == "two_to_one_heterogeneous_ligand":
+        Kd1_values, Kd2_values = validate_grids(Kd1_values, Kd2_values)
 
     outcomes = _qc.submit(
         PY_KINETICS, "kinetics", force,
