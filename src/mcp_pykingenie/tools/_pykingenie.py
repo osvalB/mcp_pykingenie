@@ -1212,7 +1212,6 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     """
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
-    Set structured=True for pre-fit eligibility under steady_state_model and fit_sigma.
     A template for the JSON representation can be generated using the
     ``obtain_sample_info_table`` tool. The user can edit the JSON string to select
     only the data they want to fit, change analyte concentrations, change sample
@@ -1234,11 +1233,18 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         and each dissociation, e.g. 1-5 s to skip the SPR bulk refractive
         index spike. The points are still plotted and the models still start
         at each step start, so rates are not shifted. Default 0.
+    steady_state_model : str
+        Model for the eligibility preview. Use the same model on submission.
+    fit_sigma : bool
+        Include the cooperativity parameter in the two-site preview.
+    structured : bool
+        Request a preview of kinetic and steady-state eligibility with blocking
+        reasons and proposed curve exclusions.
 
     Returns
     -------
-    str
-        A message listing the names of the generated fitting datasets.
+    str or dict
+        Dataset names or a message with per-dataset pre-fit checks.
     """
 
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
@@ -1296,12 +1302,16 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     fit_sigma : bool
         If True with ``'two_to_one'`` steady-state fitting, fit the shared
         cooperativity factor sigma.
+    force : bool
+        Bypass pre-fit QC only on explicit request. Single-cycle and model
+        identifiability constraints still apply.
+    structured : bool
+        Include per-dataset outcomes, exclusions, post-fit QC and RSS quality.
 
     Returns
     -------
-    str
-        Set structured=True for per-dataset outcomes, exclusions and QC.
-        Only set force=True on explicit request to bypass pre-fit QC.
+    str or dict
+        Submission message or a message with dataset records.
     """
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
         valid_models = ", ".join(sorted(STEADY_STATE_FITTING_MODELS))
@@ -1327,8 +1337,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                                fitting_region: str = 'association_dissociation',
                                linked_smax: bool = False,
                                fit_sigma: bool = False,
-                               Kd1_values : list = None,
-                               Kd2_values : list = None,
+                               Kd1_values: list[float] | None = None,
+                               Kd2_values: list[float] | None = None,
                                fit_signal_ratio: bool = False,
                                compute_k_obs: bool = True,
                                force: bool = False,
@@ -1336,21 +1346,20 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     """
     Run PyKinGenie kinetic fitting for generated fitting datasets.
 
-    This calculates the starting values required by PyKinGenie internally, then
-    calls ``PY_KINETICS.submit_kinetics_fitting`` with the selected kinetic
+    PyKinGenie initializes the kinetic fit directly using the selected kinetic
     model, fitted region, Smax sharing setting, and optional two-site
     cooperativity setting. Use ``run_steady_state_fitting`` separately only
     when you want a standalone steady-state fit. Existing steady-state fitting
     results are kept.
 
     Review post-fit QC before choosing uncertainty calculations.
-    
+
     Parameters
     ----------
     fitting_model : str
         Kinetic model to fit. PyKinGenie accepts ``'one_to_one'``,
         ``'one_to_one_mtl'`` (mass transport limitation),
-        ``'one_to_one_if'`` (induced fit), 
+        ``'one_to_one_if'`` (induced fit),
         ``'two_to_one'``, ``'two_to_one_heterogeneous_ligand'`` and
         ``'bivalent_analyte'`` (avidity: the analyte binds two ligands). Only
         ``'one_to_one'`` supports every fitting region; the other kinetic
@@ -1376,12 +1385,15 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     compute_k_obs : bool
         ``'one_to_one'`` only: also fit single exponentials to each association
         to report observed rates (k_obs). False makes the fit faster.
+    force : bool
+        Bypass pre-fit QC only on explicit request. Enabled post-fit QC still runs.
+    structured : bool
+        Include per-dataset convergence status, reasons and post-fit QC.
 
     Returns
     -------
-    str
-        Set structured=True for per-dataset outcomes and QC. Only set
-        force=True on explicit request to bypass pre-fit QC.
+    str or dict
+        Submission message or a message with dataset records.
     """
 
     valid_regions = KINETIC_FITTING_MODEL_REGIONS.get(fitting_model)
@@ -1506,8 +1518,7 @@ def get_kinetics_fitting_results() -> list[dict[str, Any]]:
     """
     Return PyKinGenie kinetic fitting results as JSON records.
 
-    This calls ``PY_KINETICS.get_fitting_results`` and serializes
-    ``fit_params_kinetics_all``, which contains fitted parameters such as Kd,
+    Return the latest validated kinetic results, including Kd,
     k_off, k_on, and Smax when available.
 
     Returns
@@ -1559,6 +1570,11 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     ``fit_params_ss`` table, labeled with ``Fit type`` (``'Kinetics'`` or
     ``'Steady-state'``) and ``Dataset``. Missing numeric values are returned as
     null. This tool never runs a fit.
+
+    Parameters
+    ----------
+    include_qc : bool
+        Include current post-fit and post-error flags for the same dataset and fit family.
 
     Returns
     -------
@@ -1652,7 +1668,7 @@ def create_export_df(export_type: str = 'raw') -> list[dict[str, Any]]:
     ----------
     export_type : str
         Signal type to export. Accepts ``'raw'``, ``'fit'``, or ``'fitted'``.
-        ``'fitted'`` is normalized to PyKinGenie's ``'fit'`` spelling.
+        Use Fitting and Trace together to identify a curve across datasets.
 
     Returns
     -------

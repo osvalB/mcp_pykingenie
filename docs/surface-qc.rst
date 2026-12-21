@@ -1,0 +1,149 @@
+Surface quality control
+=======================
+
+PyKinGenie 1.1.0 checks whether each dataset can support a fit, whether the
+model describes the observations and how well the data constrain its
+parameters. MCP reports those decisions separately. All three stages start
+enabled.
+
+Review one dataset
+------------------
+
+#. Prepare and select the traces. Call ``initiate_fitting_datasets`` with
+   ``structured=true`` to preview eligibility. Pass the intended
+   ``steady_state_model`` and ``fit_sigma``. The steady-state and kinetic
+   decisions are independent. Single-cycle data support kinetic fits only.
+#. Call ``run_kinetics_fitting`` or ``run_steady_state_fitting`` with
+   ``structured=true``. Each submission checks eligibility again.
+   Inspect ``fit_status``, ``reasons`` and any ``excluded_curves`` for each
+   dataset. A blocked fit was skipped. A failed fit was attempted.
+   A converged fit remains available even when its quality verdict is
+   ``fail``. Investigate the reasons before interpreting its parameters.
+#. For a quick assessment, request ``get_qc_results``. No calculation starts
+   when you inspect results. A kinetic fit with no saved uncertainty
+   estimates normally returns ``posterror.flag = "not_evaluated"``.
+#. For kinetic robustness, use ``calc_leave_one_out_errors`` when
+   ``posterror.loo_applicable`` is true. For a full assessment, also call
+   ``calc_rss_errors``. With a single fitted curve, use RSS alone.
+   Steady-state fits already include RSS profiles.
+#. Review ``posterror.checks`` to see which methods contributed to the
+   combined verdict. Report the quality limitations with the estimates
+   and units. A failed uncertainty calculation leaves the fit and its
+   post-fit verdict available.
+
+Run the packaged Octet example from a project checkout with
+``uv run python examples/surface_qc.py``. The
+:download:`example script <../examples/surface_qc.py>` uses the same MCP
+tools as an assistant, including reference subtraction and the pre-fit check.
+
+Choose the evidence
+-------------------
+
+``get_qc_results`` accepts exact dataset names in ``datasets``, a ``kind``
+of ``kinetics``, ``steady_state`` or ``all``, and a ``stage`` of
+``prefit``, ``postfit``, ``posterror`` or ``all``. Omitting a filter
+includes all selected datasets, families or stages. The result contains one
+record per dataset and family. For a large batch start with the summary,
+then request detail for specific datasets.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Detail
+     - Evidence
+   * - ``summary``
+     - Fit status, stage decisions, reasons, original submission verdict and contributing uncertainty checks.
+   * - ``parameters``
+     - Bounds, primary and secondary roles, individual flags, interval precision and leave-one-out statistics.
+   * - ``curves``
+     - Pre-fit curve checks, phase or group nRMSE, dissociation, influential omissions and RSS endpoints.
+   * - ``full``
+     - All of the above plus eligibility at submission.
+
+For example, to inspect uncertainty on the bundled sample, pass these
+arguments to ``get_qc_results``.
+
+.. code-block:: json
+
+   {
+     "datasets": ["wt - imd"],
+     "kind": "kinetics",
+     "stage": "posterror",
+     "detail": "full"
+   }
+
+A ``pass``, ``warn`` or ``fail`` reflects the upstream classifier.
+An individual phase can fail while the fit passes because the fit verdict
+uses the fraction of scored curves or groups. A secondary parameter failure
+contributes at most a warning to the combined uncertainty verdict.
+``disabled`` means the stage is off. ``not_evaluated`` means there is no
+verdict. Neither counts as a pass. Missing or non-finite numeric values are
+JSON ``null``. Curve numbers start at one.
+
+``get_leave_one_out_results`` returns the original summary by default.
+Use ``detail="omissions"`` for individual trials, including failed refits
+and reasons, or ``detail="full"`` for both tables and calculation status.
+``get_rss_results`` defaults to kinetics. Specify ``kind="steady_state"``
+for equilibrium profiles. Check both endpoint statuses, reasons and the
+bound factors tried before quoting a 95% interval. An incomplete profile
+can have only one resolved limit. After a failed retry, inspect
+``previous_evidence_retained`` to see whether earlier estimates are still
+present.
+
+Configure and recheck
+---------------------
+
+Use ``get_qc_config`` to inspect the installed defaults, current settings,
+units, descriptions and effective model-specific RSS limits. Settings live
+with the in-memory analyzer. Clients sharing one running server share the
+same analysis and thresholds. A new server starts with upstream defaults.
+
+Pass a partial update to ``update_qc_config``. This example sets a warning
+threshold of 7% and turns off the nRMSE failure threshold.
+
+.. code-block:: json
+
+   {
+     "stage": "postfit",
+     "settings": {
+       "rmse_warn_threshold_percent": 7,
+       "rmse_fail_threshold_percent": null
+     }
+   }
+
+Omitted settings stay unchanged. An invalid update leaves the stage
+unchanged. A window such as ``below_baseline_window`` takes two fractions
+of phase duration. For ``posterror``, use ``null`` for ``rss_width_warn``
+or ``rss_width_fail`` to restore the corresponding model-specific limit.
+With PyKinGenie 1.1.0, plain 1:1 fits warn at a 5-fold interval width and
+fail at 20-fold. Other models use 2.5-fold and 12.5-fold.
+
+To disable one stage, pass its name and ``enabled=false`` without settings.
+Re-enabling it starts from defaults. ``reset_qc_config`` restores defaults
+and enables one stage or all stages. Only change thresholds or bypass
+pre-fit QC on explicit request. ``force=true`` is recorded and retains
+single-cycle and model constraints. Enabled post-fit QC still runs.
+
+Changing thresholds never refits a dataset. A new pre-fit preview applies
+to future submissions. It leaves the curves that produced an existing
+fit unchanged. Compare ``submission.postfit`` to ``postfit`` to see how the
+original verdict differs from the evaluation under current settings.
+
+Client compatibility
+--------------------
+
+Dataset preparation, fitting and leave-one-out calculations retain their
+default text responses. Fitting messages also identify blocked or failed
+datasets and explicit overrides. With ``structured=true``, these calls return
+a ``message`` and a ``datasets`` list. Existing result readers keep their
+default record formats. ``get_fitting_parameters(include_qc=true)`` adds
+current quality flags to each row. ``create_export_df`` includes the new
+PyKinGenie trace, cycle, injected concentration and fitting identifiers.
+
+Kinetic and steady-state fits have separate saved results. Plots, exports
+and parameter queries use the latest validated result for the requested
+family. If a later submission is blocked or fails, older successful
+predictions are absent from that batch. Regenerating the selection replaces
+its fits. After editing sensor traces, regenerate the datasets before fitting
+again. PyKinGenie also rejects in-place self-subtraction and averaging
+sensors with incompatible sample or dose metadata.

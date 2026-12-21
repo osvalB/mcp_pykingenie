@@ -33,14 +33,6 @@ MCP Server
    :undoc-members:
    :show-inheritance:
 
-Stdio Transport
----------------
-
-.. automodule:: mcp_pykingenie.stdio
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 Tools
 -----
 
@@ -48,3 +40,9 @@ Tools
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. automodule:: mcp_pykingenie.tools._qc_config
+   :members:
+
+.. automodule:: mcp_pykingenie.tools._diagnostics
+   :members:

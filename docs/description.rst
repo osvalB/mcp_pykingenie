@@ -18,9 +18,11 @@ The typical workflow for surface-based binding kinetics analysis is:
 3. Align the dissociation phase.
 4. Subtract a reference sensor.
 5. Inspect the sample information table.
-6. Select traces and generate fitting datasets.
-7. Run either a steady-state fitting model or a kinetic fitting model.
-8. Plot fitted curves and retrieve fitting results, when running kinetic fitting.
+6. Select traces and preview eligibility for the requested models.
+7. Fit eligible datasets and review convergence and post-fit quality separately.
+8. Plot the curves and inspect the uncertainty evidence for the fitted parameters.
+
+See :doc:`surface-qc` for configuration and interpretation.
 
 Importing Data
 --------------
@@ -76,8 +78,9 @@ like:
    5. plot all the steps
    6. show me the sample information
    7. create a fitting dataset using sample wt - imd
-   8. run kinetic fitting with a one-to-one model
-   9. plot the fitted curves
+   8. check eligibility and fit one-to-one kinetics if possible
+   9. plot the fitted curves and explain any post-fit warnings
+   10. assess uncertainty with leave-one-out and RSS where applicable
 
 Local Development
 -----------------

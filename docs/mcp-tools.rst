@@ -120,10 +120,10 @@ Data Processing
      - Subtract one surface-based experiment from another sensor by sensor.
    * - ``subtract_sensor_columns``
      - Subtract paired sensor columns within one surface-based experiment.
-   * - ``align_and_subtract``
-     - Align and subtract a reference sensor in one step.
+   * - ``inter_step_correction``
+     - Align the association and dissociation endpoints over the requested number of points.
    * - ``average_sensors``
-     - Average selected sensors and add the averaged traces to the experiment.
+     - Average replicate sensors with compatible sample and concentration metadata.
    * - ``delete_sensors``
      - Delete selected sensor traces from an experiment.
 
@@ -187,6 +187,34 @@ and bounds fields are cleared by passing an empty list.
    * - ``reset_xy_plot_configs``
      - Restore all XY plot settings to the defaults.
 
+Quality control
+---------------
+
+See :doc:`surface-qc` for the workflow, examples and response formats.
+The three stages are ``prefit``, ``postfit`` and ``posterror``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Tool
+     - Description
+   * - ``get_qc_config``
+     - Show the stages, settings, defaults, field descriptions and units.
+   * - ``update_qc_config``
+     - Change fields or toggle a stage on the current analyzer.
+   * - ``reset_qc_config``
+     - Restore PyKinGenie defaults for a single stage or all stages.
+   * - ``get_qc_results``
+     - Review eligibility, fit outcomes and uncertainty by stage, dataset and fit family. Supports summary, parameter, curve and full detail.
+   * - ``calc_rss_errors``
+     - Calculate kinetic 95% profile-RSS intervals and report combined post-error QC.
+   * - ``get_rss_results``
+     - Read saved intervals, endpoint statuses, failure reasons and retry factors.
+   * - ``check_kinetics_fit_rmse``
+     - Inspect individual kinetic phases and flagged traces. Use the combined classifier for overall fit quality.
+   * - ``check_inter_step_correction``
+     - Inspect jumps between measured phases independently of fit QC. For corrected traces pass the same ``correction_npoints`` used for correction.
+
 Fitting
 -------
 
@@ -196,19 +224,19 @@ Fitting
    * - Tool
      - Description
    * - ``initiate_fitting_datasets``
-     - Generate fitting datasets from a sample info JSON table. The table is checked row by row before the existing fits are reset; unselected rows and zero-concentration references are left out. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
+     - Generate datasets from selected positive-concentration traces. Set ``structured=true`` for an eligibility preview. ``trim_time`` excludes initial seconds from kinetic fitting.
    * - ``run_steady_state_fitting``
-     - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
+     - Run ``one_to_one``, ``two_to_one`` or ``two_to_one_heterogeneous_ligand`` with automatic post-fit checks and RSS profiles. Existing kinetic results remain available.
    * - ``run_kinetics_fitting``
-     - Run kinetic fitting as an alternative to standalone steady-state fitting, keeping existing steady-state results. The tool handles PyKinGenie's required starting values internally. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
+     - Fit kinetics directly and retain existing steady-state results. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
    * - ``calc_leave_one_out_errors``
      - Calculate leave-one-out errors for fitted kinetic parameters. Run after ``run_kinetics_fitting``.
    * - ``get_leave_one_out_results``
-     - Retrieve the leave-one-out mean and standard deviation for fitted thermodynamic parameters.
+     - Read kinetic leave-one-out means and standard deviations. Request omissions for individual refits and failure reasons.
    * - ``get_kinetics_fitting_results``
      - Retrieve fitting results, including ``Kd``, ``k_off``, ``Smax``, and derived ``k_on``.
    * - ``get_fitting_parameters``
-     - Retrieve kinetic and steady-state fitted parameters, labeled by fit type and dataset. Returns an empty list before fitting.
+     - Retrieve parameters by dataset and family. Use ``include_qc=true`` for current quality flags.
    * - ``get_correlation_matrices``
      - Retrieve the correlation matrix of the fitted parameters for each fitting dataset, for the latest ``kinetics`` (default) or ``steady_state`` fit. Correlations near ±1 mean two parameters trade off and cannot be determined separately.
    * - ``create_export_df``

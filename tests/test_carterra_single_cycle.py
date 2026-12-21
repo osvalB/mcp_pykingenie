@@ -78,11 +78,24 @@ async def test_carterra_single_cycle_global_smax_with_tools_only():
         assert sum(row["Select"] for row in table) == 5
         for row in table:
             row["Select"] = True
-        assert "AE.A244" in await call("initiate_fitting_datasets", {"sample_info": table})
+        result = await call("initiate_fitting_datasets", {"sample_info": table, "structured": True})
+        [preview] = result["datasets"]
+        assert preview["Dataset"] == "AE.A244"
+        assert preview["prefit"]["steady_state"] == "blocked"
+        assert preview["prefit"]["kinetics"] == "possible"
+        result = await call("run_steady_state_fitting", {"force": True, "structured": True})
+        [steady] = result["datasets"]
+        assert steady["force"] and steady["fit_status"] == "blocked"
+        assert not await call("get_rss_results", {"kind": "steady_state"})
 
-        await call("run_kinetics_fitting", {
+        result = await call("run_kinetics_fitting", {
+            "structured": True,
             "fitting_model": "one_to_one", "fitting_region": "association_dissociation", "linked_smax": True,
         })
+        [outcome] = result["datasets"]
+        assert outcome["fit_status"] == "converged"
+        assert outcome["postfit"]["flag"] == "warn"
+        assert outcome["postfit"]["reasons"]
         [params] = await call("get_kinetics_fitting_results")
         assert params["Kd [µM]"] == pytest.approx(REFERENCE_KD_UM, rel=1e-3)
         assert params["k_off [1/s]"] == pytest.approx(REFERENCE_KOFF, rel=1e-3)
@@ -92,6 +105,19 @@ async def test_carterra_single_cycle_global_smax_with_tools_only():
         assert "Successful fits: AE.A244. Failed fits: none." in message
         [loo] = await call("get_leave_one_out_results")
         assert {key: loo[key] for key in REFERENCE_LOO} == REFERENCE_LOO
+
+        [rss] = await call("calc_rss_errors", {"datasets": ["AE.A244"]})
+        assert rss["status"] == "completed"
+        [intervals] = await call("get_rss_results")
+        for interval in intervals["intervals"]:
+            assert interval["Lower status"] == interval["Upper status"] == "resolved"
+            assert interval["95% CI lower"] <= params[interval["Parameter"]] <= interval["95% CI upper"]
+        [report] = await call("get_qc_results", {"kind": "kinetics", "detail": "full"})
+        assert report["postfit"]["flag"] == "warn"
+        assert report["posterror"]["flag"] == "pass"
+        assert set(report["posterror"]["checks"]) == {"loo_coverage", "loo_robustness", "loo_influence", "rss_precision"}
+        assert len(report["posterror"]["omissions"]) == 13
+        json.dumps(report, allow_nan=False)
 
         for plot in ("plot_kinetic_traces", "plot_kinetics_residuals"):
             assert Path((await call(plot)).split(": ", 1)[1].strip()).is_file()
