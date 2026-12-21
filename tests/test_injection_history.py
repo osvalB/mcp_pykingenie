@@ -283,3 +283,88 @@ def test_invalid_experiment_in_unrelated_acquisition_on_same_sensor_is_ignored(i
         row.update(Select=False, Experiment="typo")
     kg.initiate_fitting_datasets(injections)
     assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == ()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("Analyte_location", 2.9),
+        ("Analyte_location", 99),
+        ("Analyte_location", None),
+        ("Analyte_location", "1"),
+        ("Loading_location", False),
+        ("Loading_location", -1),
+        ("Loading_location", 99),
+        ("Replicate", 0),
+        ("Replicate", 1.5),
+        ("Replicate", 2),
+        ("Sensor", ""),
+    ],
+)
+def test_excluded_injection_requires_a_real_step(injections, explicit, field, value):
+    if explicit:
+        for row in injections:
+            row["Cycle_ID"] = 0
+    injections[0].update(Select=False, **{field: value})
+    with pytest.raises(ToolError) as exc:
+        kg.initiate_fitting_datasets(injections)
+    message = str(exc.value)
+    assert "Sample row 1" in message and "AE.A244" in message and field in message
+
+
+@pytest.mark.parametrize("field", ["Analyte_location", "Loading_location", "Replicate"])
+def test_missing_location_on_one_exclusion_cannot_use_a_column_default(injections, field):
+    for row in injections:
+        row.update(Loading_location=0, Replicate=1)
+    injections[4]["Select"] = False
+    del injections[4][field]
+    with pytest.raises(ToolError, match=rf"Sample row 5.*{field}.*missing"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_column_used_only_by_relevant_exclusions_cannot_default_on_the_selected_trace(injections):
+    for row in injections[:-1]:
+        row["Select"] = False
+    del injections[-1]["Analyte_location"]
+    with pytest.raises(ToolError, match="Analyte_location.*missing"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_linked_exclusion_requires_a_loaded_sensor_even_before_the_first_selected_trace(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0].update(Select=False, Sensor="unknown")
+    with pytest.raises(ToolError, match="Sample row 1.*Sensor.*unknown"):
+        kg.initiate_fitting_datasets(injections)
+
+
+@pytest.mark.parametrize("change", [{"Cycle_ID": 1}, {"Sensor": "other", "Cycle_ID": None}, {"SampleID": "other"}])
+def test_bad_location_on_unrelated_exclusion_does_not_affect_preparation(injections, change):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0].update(Select=False, Analyte_location=None, Replicate="bad", **change)
+    kg.initiate_fitting_datasets(injections)
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert len(fit.assoc_lst) == len(injections) - 1
+    assert fit.initial_state_traces == ()
+
+
+@pytest.mark.asyncio
+async def test_bad_reference_location_through_mcp_preserves_valid_results(injections):
+    injections[0][DOSE] = 0
+    kg.initiate_fitting_datasets(injections)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert fit.initial_state_traces == ()
+    params = kg.get_fitting_parameters()
+    assert params
+    async with Client(mcp) as client:
+        for selected, location in [(False, 2.9), (True, 99), (False, None)]:
+            injections[0].update(Select=selected, Analyte_location=location)
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": injections})
+            assert result.is_error
+            error = result.content[0].text
+            assert "Sample row 1" in error and "AE.A244" in error and "Analyte_location" in error
+            assert kg.PY_KINETICS.fittings["AE.A244"] is fit
+            assert kg.get_fitting_parameters() == params
