@@ -103,6 +103,30 @@ def test_filtered_exclusion_error_identifies_original_row_and_sample(injections,
         kg.initiate_fitting_datasets(rows, datasets=["AE.A244"])
 
 
+@pytest.mark.parametrize("value,expected", [(0, ()), (0.244, (0,))])
+def test_excluded_first_dose_in_nanomolar_preserves_cycle_history(injections, value, expected):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0]["Select"] = False
+    del injections[0][DOSE]
+    injections[0]["[Analyte] (nM)"] = value
+    message = kg.initiate_fitting_datasets(injections)
+    assert "nM to μM" in message and "1 row" in message
+    assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == expected
+
+
+def test_unsupported_excluded_unit_only_blocks_the_selected_cycle(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0]["Select"] = False
+    del injections[0][DOSE]
+    injections[0]["[Analyte] (mg/mL)"] = 1
+    with pytest.raises(ToolError, match="Sample row 1.*selected cycle.*nM"):
+        kg.initiate_fitting_datasets(injections)
+    injections[0]["Cycle_ID"] = 1
+    assert "Converted" not in kg.initiate_fitting_datasets(injections)
+
+
 def test_excluded_injection_can_lack_association_readings(injections):
     kg.load_octet_example()
     for row in injections:

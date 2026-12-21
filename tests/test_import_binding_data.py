@@ -5,9 +5,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
 import mcp_pykingenie.tools._pykingenie as tools
+from mcp_pykingenie.mcp import mcp
 
 TEST_DATA_DIR = Path(__file__).parent / "data"
 KON, KOFF, RMAX = 1.0, 0.01, 10.0  # 1/(µM s), 1/s, RU -> Kd = 0.01 µM
@@ -172,9 +174,38 @@ def test_info_sheet_row_requires_info_sheet(spr_text):
         tools.import_binding_data(str(spr_text), info_sheet_row=0)
 
 
-def test_initiate_fitting_datasets_rejects_negative_trim_time():
-    with pytest.raises(ToolError, match="trim_time"):
-        tools.initiate_fitting_datasets(trim_time=-1)
+@pytest.mark.parametrize("trim_time", [-1, float("nan"), float("inf"), float("-inf")])
+def test_invalid_trim_time_is_rejected_before_loading_samples(trim_time):
+    with pytest.raises(ToolError, match="trim_time.*finite.*nonnegative"):
+        tools.initiate_fitting_datasets(trim_time=trim_time)
+
+
+@pytest.mark.asyncio
+async def test_invalid_trim_time_through_mcp_preserves_both_fits_and_loo():
+    tools.load_octet_example()
+    tools.align_association()
+    tools.align_dissociation()
+    tools.subtract_reference(reference_sensor="H1")
+    samples = tools.obtain_sample_info_table()[:8]
+    tools.initiate_fitting_datasets(samples, trim_time=0.5)
+    await tools.run_kinetics_fitting()
+    await tools.calc_leave_one_out_errors()
+    await tools.run_steady_state_fitting()
+    fit = tools.PY_KINETICS.fittings["wt - imd"]
+    params = tools.get_fitting_parameters()
+    loo = tools.get_leave_one_out_results()
+    assert {row["Fit type"] for row in params} == {"Kinetics", "Steady-state"}
+    assert loo
+
+    async with Client(mcp) as client:
+        for invalid in ("NaN", "inf", "-inf", -0.5):
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": samples, "trim_time": invalid})
+            assert result.is_error
+            assert "trim_time" in result.content[0].text
+            assert tools.PY_KINETICS.fittings["wt - imd"] is fit
+            assert fit.trim_time == 0.5
+            assert tools.get_fitting_parameters() == params
+            assert tools.get_leave_one_out_results() == loo
 
 
 @pytest.mark.asyncio

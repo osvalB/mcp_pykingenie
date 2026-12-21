@@ -111,6 +111,19 @@ across experiments and sensors linked by explicit single-cycle injection history
 Replacing an experiment clears fits that used its original sensors. Adding a
 copy or an average preserves the existing fits.
 
+When editing the sample table, give each row one concentration column
+named ``[Analyte] (unit)``. Replace ``unit`` with ``M``, ``mM``, ``μM``, ``µM``,
+``uM``, ``nM`` or ``pM``. Units are case sensitive and may differ between
+rows. For example, 130 in ``[Analyte] (nM)`` becomes 0.13 μM. The
+preparation message lists the source unit, conversion factor and number
+of input rows rescaled for each sample, including excluded injections.
+The three spellings of micromolar require no rescaling. Missing, ambiguous
+or unsupported units on a required row stop preparation and preserve existing fits.
+
+Set ``trim_time`` to a finite, nonnegative number of seconds. Zero keeps
+all points. A negative value, NaN or infinity stops preparation before
+any existing fits or uncertainty results are replaced.
+
 To omit an injection from a single-cycle fit, keep its row in the sample table
 and set ``Select`` to false. This preserves the injection order while excluding
 its measured signals from the fit. Every injection in a selected cycle needs
