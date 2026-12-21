@@ -200,6 +200,17 @@ and bounds fields are cleared by passing an empty list.
 Fitting
 -------
 
+Set ``structured=true`` on either fitting tool to see how many curves were
+selected (``selected_curves``) and how many contributed measurements
+(``fitted_curves``). Each completed fit lists omitted trace numbers in
+``excluded_curves`` (starting at 1) and gives the reasons in ``exclusion_details``.
+Blocked or failed attempts have a null fitted count. Read the same record
+later under ``submission`` in ``get_qc_results``.
+
+The pre-fit preview lists proposed steady-state exclusions. A forced fit
+can override that recommendation. PyKinGenie's post-fit verdict is reported
+separately and can be ``pass`` even when a trace was omitted.
+
 .. list-table::
    :header-rows: 1
 

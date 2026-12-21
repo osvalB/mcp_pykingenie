@@ -1541,6 +1541,8 @@ def get_qc_results(
 ) -> list[dict[str, Any]]:
     """Review eligibility and current QC by dataset and family without refitting.
 
+    The submission records selected_curves and fitted_curves counts, one-based
+    excluded_curves and the reason for each omission in exclusion_details.
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.

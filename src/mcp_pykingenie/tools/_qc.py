@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
+from pykingenie.utils.observations import observed_mask
 
 from ._fit_state import family_view, record_submission
 
@@ -76,6 +77,44 @@ def verdict(config, result):
     return result or {"flag": "not_evaluated", "reasons": []}
 
 
+def _curve_exclusions(fit, region):
+    """Yield one-based traces with no contribution to a completed fit."""
+    if region == "steady_state":
+        # Only the equilibrium exclusions are recorded in steady_state_excluded.
+        # Even forced fits omit curves without a measured association response.
+        excluded = set(fit.steady_state_excluded)
+        for i, (time, signal) in enumerate(zip(fit.time_assoc_lst, fit.assoc_lst, strict=True)):
+            if i + 1 in excluded:
+                yield i + 1, "Association did not reach equilibrium"
+            elif not observed_mask(time, signal).any():
+                yield i + 1, "No finite association observations"
+        return
+
+    if region == "dissociation":
+        # PyKinGenie leaves S0 missing at each skipped wash's original index.
+        # Low signal or unscored nRMSE alone does not imply an exclusion.
+        for i in np.flatnonzero(fit.fit_params_kinetics["S0"].isna()):
+            time, signal = fit.time_disso_lst_subset[i], fit.disso_lst_subset[i]
+            if observed_mask(time, signal, fit.trim_time).any():
+                yield i + 1, "All retained dissociation responses are zero"
+            elif observed_mask(time, signal).any():
+                yield i + 1, "No finite dissociation observations remain after trimming"
+            else:
+                yield i + 1, "No finite dissociation observations in the fit window"
+        return
+
+    for i, (time, signal) in enumerate(zip(fit.time_assoc_lst, fit.assoc_lst, strict=True)):
+        if observed_mask(time, signal, fit.trim_time).any():
+            continue
+        if region == "association":
+            if observed_mask(time, signal).any():
+                yield i + 1, "No finite association observations remain after trimming"
+            else:
+                yield i + 1, "No finite association observations in the fit window"
+        elif not observed_mask(fit.time_disso_lst[i], fit.disso_lst[i], fit.trim_time).any():
+            yield i + 1, "No finite observations in either phase of the fit window"
+
+
 def submit(analysis, kind, force, **options):
     """Record the actual batch outcome, independently of post-fit quality."""
     steady = kind == "steady_state"
@@ -98,6 +137,9 @@ def submit(analysis, kind, force, **options):
         if blocked and not reasons:
             reasons.append(eligibility["reasons"][kind])
         status = "converged" if current.key else "blocked" if blocked else "failed"
+        selected = len(fit.lig_conc_lst)
+        region = "steady_state" if steady else options["fitting_region"]
+        omissions = list(_curve_exclusions(fit, region)) if current.key else []
         current.report = json_value(
             {
                 "model": options["fitting_model"],
@@ -105,7 +147,10 @@ def submit(analysis, kind, force, **options):
                 "fit_status": status,
                 "reasons": reasons,
                 "prefit": eligibility,
-                "excluded_curves": list(fit.steady_state_excluded) if steady and current.key else [],
+                "selected_curves": selected,
+                "fitted_curves": selected - len(omissions) if current.key else None,
+                "excluded_curves": [trace for trace, _ in omissions],
+                "exclusion_details": [{"trace": trace, "reason": reason} for trace, reason in omissions],
                 "postfit": verdict(analysis.postfit_qc, analysis.postfit_qc_results.get(name)),
             }
         )
@@ -123,6 +168,10 @@ def response(message, reports, structured):
         if row["force"] or row["fit_status"] != "converged":
             status = row["fit_status"] + (" (force=True)" if row["force"] else "")
             message += f"\n{row['Dataset']}: {status}. " + " ".join(row["reasons"])
+        if row["exclusion_details"]:
+            message += f"\n{row['Dataset']} used {row['fitted_curves']} of {row['selected_curves']} curves."
+            for entry in row["exclusion_details"]:
+                message += f" Excluded trace {entry['trace']} ({entry['reason']})."
     return message.rstrip()
 
 
@@ -182,7 +231,7 @@ def reports(
                     row["submission"] = (
                         original
                         if detail == "full"
-                        else {key: original[key] for key in ("model", "force", "reasons", "excluded_curves", "postfit")}
+                        else {key: value for key, value in original.items() if key not in ("prefit", "fit_status")}
                     )
             rows.append(row)
     return json_value(rows)
