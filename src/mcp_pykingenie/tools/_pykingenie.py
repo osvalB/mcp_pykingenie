@@ -110,12 +110,24 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     return None
 
 
+_LOCATION_DEFAULTS = {"Replicate": 1, "Analyte_location": 0, "Loading_location": 0}
+
+
+def _validate_locations(row, columns, prefix):
+    """Use PyKinGenie's defaults only for columns omitted from the selection."""
+    for key, minimum in _LOCATION_DEFAULTS.items():
+        if key not in row:
+            if key in columns:
+                raise ValueError(f"{prefix}: {key} is missing from this row.")
+            row[key] = minimum
+        if type(row[key]) is not int or row[key] < minimum:
+            raise ValueError(f"{prefix}: {key} must be an integer of at least {minimum}.")
+
+
 def _cycle_scope(row):
-    """An explicit cycle may span sensors. Inferred cycles stay on one sensor."""
+    """Group possible matches before resolving an excluded injection's step."""
     cycle = row.get("Cycle_ID")
-    if pd.notna(cycle):
-        return row.get("SampleID"), cycle, None
-    return row.get("SampleID"), None, row.get("Sensor")
+    return row.get("SampleID"), cycle if pd.notna(cycle) else None
 
 
 def _cycle_key(name, row):
@@ -129,62 +141,66 @@ def _cycle_key(name, row):
     return (name, row["Sensor"], start) if start is not None else None
 
 
-def _validate_exclusions(rows, invalid):
-    """Check unresolved experiments and doses against all selected cycles, including later traces."""
-    selected = {}
-    for row in rows:
-        if not row["Select"]:
-            continue
-        cycle = _cycle_key(row["Experiment"], row)
-        if cycle is not None:  # Independent injections have no shared history.
-            selected.setdefault(_cycle_scope(row), set()).add(cycle)
+def _keep_exclusion(row, prefix, valid_dose, selected, columns):
+    """Retain only verified history for selected cycles, even across sensors."""
+    scope = _cycle_scope(row)
+    cycles = selected.get(scope)
+    if not cycles:
+        return False
 
-    for prefix, row, name in invalid:
-        cycles = selected.get(_cycle_scope(row))
-        if not cycles:
-            continue
-        # With an unresolved name, check whether this injection could belong
-        # to any selected acquisition. Never use a candidate to repair a typo.
-        candidates = {cycle[0] for cycle in cycles if name is None or cycle[0] == name}
-        try:
-            if not any(_cycle_key(candidate, row) in cycles for candidate in candidates):
-                continue
-        except (IndexError, KeyError, TypeError, ValueError) as exc:
-            if name is not None:
-                raise ValueError(
-                    f"{prefix}: cannot identify the excluded injection's cycle. Check its locations and replicate."
-                ) from exc
-        if name is None:
-            raise ValueError(
-                f"{prefix}: excluded injection may belong to a selected cycle. "
-                "Set Experiment to the name of a loaded experiment."
-            )
-        raise ValueError(
-            f"{prefix}: excluded injection in a selected cycle. "
-            f"{_DOSE_REQUIREMENT} Use zero only for a known reference."
-        )
+    experiments = PY_KINETICS.experiments
+    name = row.get("Experiment")
+    known = isinstance(name, str) and bool(name.strip()) and name in experiments
+    if known and not any(cycle[0] == name for cycle in cycles):
+        return False
 
+    prefix = f"{prefix}: excluded injection in a selected cycle"
+    sensor = row.get("Sensor")
+    if not isinstance(sensor, str) or not sensor.strip():
+        raise ValueError(f"{prefix}: Sensor must not be empty.")
+    # Explicit IDs link sensors. An inferred cycle cannot cross a sensor or
+    # experiment boundary, even when another sensor has the same step numbers.
+    if scope[1] is None and not any(
+        cycle[1] == sensor and (not known or cycle[0] == name) for cycle in cycles
+    ):
+        return False
 
-def _history_experiment(row: dict[str, Any]) -> str | None:
-    """Infer a unique experiment only when the field is absent, without requiring signal readings."""
-    if "Experiment" in row:
-        name = row["Experiment"]
-        return name if isinstance(name, str) and name.strip() and name in PY_KINETICS.experiments else None
-    names = PY_KINETICS.experiment_names
-    if len(names) == 1:
-        return names[0]
+    supplied = _LOCATION_DEFAULTS.keys() & row.keys()
+    _validate_locations(row, columns, prefix)
+    names = [name] if known else PY_KINETICS.experiment_names
+    candidates = [n for n in names if sensor in experiments[n].sensor_names]
+    if not candidates:
+        raise ValueError(f"{prefix}: Sensor {sensor!r} was not found in the specified experiment.")
 
+    # Validate the acquisition itself. Excluded steps can lack signal readings.
     matches = []
-    for name in names:
+    for candidate in candidates:
         try:
-            PY_KINETICS.experiments[name].get_step_xy(
-                row["Sensor"], row["Loading_location"], row["Analyte_location"],
-                replicate=row["Replicate"], type="x",
+            experiments[candidate]._association_step_index(
+                row["Loading_location"], row["Analyte_location"], row["Replicate"]
             )
-        except (ValueError, IndexError, KeyError, TypeError):
+        except (IndexError, KeyError, ValueError):
             continue
-        matches.append(name)
-    return matches[0] if len(matches) == 1 else None
+        matches.append(candidate)
+    if not matches:
+        raise ValueError(
+            f"{prefix}: no association step on Sensor {sensor!r} matches "
+            f"Analyte_location={row['Analyte_location']}, Loading_location={row['Loading_location']}, "
+            f"Replicate={row['Replicate']}."
+        )
+    if not any(_cycle_key(candidate, row) in cycles for candidate in matches):
+        return False  # A different acquisition on the same sensor.
+    if len(matches) != 1 or ("Experiment" in row and not known):
+        raise ValueError(f"{prefix}. Set Experiment to the name of a loaded experiment.")
+    # An optional column supplied only on a relevant exclusion is still
+    # required on the selected traces. Unrelated rows cannot introduce it.
+    missing = supplied - columns
+    if missing:
+        raise ValueError(f"{prefix}: {min(missing)} is missing from the selected traces.")
+    if not valid_dose:
+        raise ValueError(f"{prefix}. {_DOSE_REQUIREMENT} Use zero only for a known reference.")
+    row["Experiment"] = matches[0]
+    return True
 
 
 def prepare_sample_rows(
@@ -233,9 +249,8 @@ def prepare_sample_rows(
             if isinstance(row, dict) and isinstance(row.get("SampleID"), str) and row["SampleID"] in requested
         ]
 
-    columns = {key for _, row in numbered_rows if isinstance(row, dict) for key in row}
-    rows = []
-    invalid_exclusions = []
+    normalized = []
+    columns = set()
     for index, original in numbered_rows:
         prefix = f"Sample row {index}"
         sample_id = original.get("SampleID") if isinstance(original, dict) else None
@@ -253,34 +268,23 @@ def prepare_sample_rows(
             if isinstance(sample, str):
                 conversions[sample, unit] += 1
 
-        # Keep omitted doses in acquisition order. PyKinGenie filters these by
-        # sample, sensor and explicit cycle before reading the relevant steps.
+        normalized.append((index, prefix, row, unit is not None))
+        if row["Select"]:
+            columns.update(row)
+
+    measurement_rows = {}
+    selected = {}
+    for index, prefix, row, _ in normalized:
         if not row["Select"]:
-            row.setdefault("Replicate", 1)
-            row.setdefault("Analyte_location", 0)
-            row.setdefault("Loading_location", 0)
-            name = _history_experiment(row)
-            if name is None or unit is None:
-                invalid_exclusions.append((prefix, row, name))
-                continue
-            row["Experiment"] = name
-            rows.append(row)
             continue
 
         for key in ("Sensor", "SampleID"):
             if not isinstance(row.get(key), str) or not row[key].strip():
                 raise ValueError(f"{prefix}: {key} must not be empty.")
 
-        # merge_ligand_conc_df drops columns with a single value, so missing
-        # columns take their default unless another row has them.
-        for key, minimum, default in (("Smax_ID", 0, None), ("Replicate", 1, 1),
-                                      ("Analyte_location", 0, 0), ("Loading_location", 0, 0)):
-            if key not in row and default is not None:
-                if key in columns:
-                    raise ValueError(f"{prefix}: {key} is missing from this row.")
-                row[key] = default
-            if type(row.get(key)) is not int or row[key] < minimum:
-                raise ValueError(f"{prefix}: {key} must be an integer of at least {minimum}.")
+        if type(row.get("Smax_ID")) is not int or row["Smax_ID"] < 0:
+            raise ValueError(f"{prefix}: Smax_ID must be an integer of at least 0.")
+        _validate_locations(row, columns, prefix)
 
         names = PY_KINETICS.experiment_names
         if "Experiment" in row:
@@ -309,17 +313,34 @@ def prepare_sample_rows(
             raise ValueError(f"{prefix}: the trace matches several experiments ({', '.join(candidates)}). "
                              "Set Experiment in the sample metadata.")
         row["Experiment"] = candidates[0]
-        rows.append(row)
+
+        # get_step_xy resolves both phases from the association step. A zero
+        # location acts as a wildcard, so different selectors can match it.
+        experiment = PY_KINETICS.experiments[row["Experiment"]]
+        step = experiment._association_step_index(row["Loading_location"], row["Analyte_location"], row["Replicate"])
+        key = (row["SampleID"], row["Experiment"], row["Sensor"], step)
+        if key in measurement_rows:
+            raise ValueError(
+                f"Sample rows {measurement_rows[key]} and {index} for {row['SampleID']!r} refer to the same "
+                f"measurement in experiment {row['Experiment']!r} on sensor {row['Sensor']!r}. "
+                "Remove the duplicate or assign it to a different SampleID."
+            )
+        measurement_rows[key] = index
+        cycle = _cycle_key(row["Experiment"], row)
+        if cycle is not None:
+            selected.setdefault(_cycle_scope(row), set()).add(cycle)
 
     if datasets is not None:
-        missing = requested - {row["SampleID"] for row in rows if row["Select"]}
+        missing = requested - {row["SampleID"] for _, _, row, _ in normalized if row["Select"]}
         if missing:
             raise ValueError(f"No selected positive-concentration trace for datasets: {', '.join(sorted(missing))}.")
-    if not any(row["Select"] for row in rows):
+    if not measurement_rows:
         raise ValueError("Select at least one trace with a positive analyte concentration.")
-    if invalid_exclusions:
-        _validate_exclusions(rows, invalid_exclusions)
-    return rows
+    # Earlier omissions can depend on later selections. Preserve input order.
+    return [
+        row for _, prefix, row, valid_dose in normalized
+        if row["Select"] or _keep_exclusion(row, prefix, valid_dose, selected, columns)
+    ]
 
 
 def current_hour_min_sec():
@@ -1398,6 +1419,15 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     injection in a selected cycle, including excluded rows, ``Experiment``
     must name a loaded experiment. Omit the field only if the experiment
     can be inferred unambiguously. Blank, null and unknown names are invalid.
+
+    Excluded injections in a selected cycle need a valid Sensor and acquisition
+    step, even when signal readings are missing. Analyte_location and
+    Loading_location must be nonnegative integers and Replicate must be a
+    positive integer. Omit a location or replicate column only in its entirety.
+
+    Select each measurement only once per SampleID. The experiment, sensor
+    and resolved injection identify the measurement. Distinct replicates and
+    reuse across different SampleIDs are allowed.
 
     Give each row one ``[Analyte] (unit)`` field. M, mM, μM, µM, uM, nM and
     pM are supported. Concentrations are converted to μM before preparation.
