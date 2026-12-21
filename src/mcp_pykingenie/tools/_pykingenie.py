@@ -65,6 +65,56 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     return None
 
 
+def _cycle_scope(row):
+    """An explicit cycle may span sensors. Inferred cycles stay on one sensor."""
+    cycle = row.get("Cycle_ID")
+    if pd.notna(cycle):
+        return row.get("SampleID"), cycle, None
+    return row.get("SampleID"), None, row.get("Sensor")
+
+
+def _cycle_key(name, row):
+    """Match PyKinGenie's cycle IDs and acquisition boundaries within a sample."""
+    if pd.notna(row.get("Cycle_ID")):
+        return name, row["Cycle_ID"]
+    find_start = getattr(PY_KINETICS.experiments[name], "_association_cycle_start", None)
+    if find_start is None:
+        return None
+    start = find_start(row["Loading_location"], row["Analyte_location"], row["Replicate"])
+    return (name, row["Sensor"], start) if start is not None else None
+
+
+def _validate_excluded_doses(rows, invalid):
+    """Check omitted doses after resolving all selected traces, including later ones."""
+    selected = {}
+    for row in rows:
+        if not row["Select"]:
+            continue
+        cycle = _cycle_key(row["Experiment"], row)
+        if cycle is not None:  # Independent injections have no shared history.
+            selected.setdefault(_cycle_scope(row), set()).add(cycle)
+
+    for prefix, row in invalid:
+        scope = _cycle_scope(row)
+        if scope not in selected:
+            continue
+        name = _history_experiment(row, prefix)
+        if name not in PY_KINETICS.experiments:
+            raise ValueError(f"{prefix}: set Experiment to identify the excluded injection's cycle.")
+        try:
+            cycle = _cycle_key(name, row)
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{prefix}: cannot identify the excluded injection's cycle. Check its locations and replicate."
+            ) from exc
+        if cycle not in selected[scope]:
+            continue
+        raise ValueError(
+            f"{prefix}: excluded injection in a selected cycle for {row['SampleID']!r}. "
+            "Provide one finite, nonnegative analyte concentration in μM. Use zero only for a known reference."
+        )
+
+
 def _history_experiment(row: dict[str, Any], prefix: str) -> str | None:
     """Resolve an omitted step without requiring any signal readings."""
     if "Experiment" in row:
@@ -116,6 +166,7 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
         raise ValueError("Provide sample metadata with at least one selected, positive-concentration trace.")
 
     rows = []
+    invalid_exclusions = []
     for index, original in enumerate(sample_info, 1):
         prefix = f"Sample row {index}"
         if not isinstance(original, dict) or type(original.get("Select")) is not bool:
@@ -123,9 +174,8 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
         row = original.copy()
         concentration_keys = [key for key in row if "[Analyte]" in key]
         concentration = row[concentration_keys[0]] if len(concentration_keys) == 1 else None
-        if type(concentration) not in (int, float) or not math.isfinite(concentration) or concentration < 0:
-            if not row["Select"]:
-                continue
+        valid_dose = type(concentration) in (int, float) and math.isfinite(concentration) and concentration >= 0
+        if row["Select"] and not valid_dose:
             raise ValueError(f"{prefix}: provide one finite, nonnegative analyte concentration in μM.")
         row["Select"] = row["Select"] and concentration > 0
 
@@ -135,6 +185,9 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
             row.setdefault("Replicate", 1)
             row.setdefault("Analyte_location", 0)
             row.setdefault("Loading_location", 0)
+            if not valid_dose:
+                invalid_exclusions.append((prefix, row))
+                continue
             row["Experiment"] = _history_experiment(row, prefix)
             if row["Experiment"] is not None:
                 rows.append(row)
@@ -186,6 +239,8 @@ def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
 
     if not any(row["Select"] for row in rows):
         raise ValueError("Select at least one trace with a positive analyte concentration.")
+    if invalid_exclusions:
+        _validate_excluded_doses(rows, invalid_exclusions)
     return rows
 
 
@@ -1254,7 +1309,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     invalid or ambiguous rows leave the current fits untouched. To exclude a
     single-cycle injection, keep its row and set ``Select`` to false. This
     preserves cycle history so the model can fit the initial occupancy after
-    a gap. Only selected positive doses contribute signals to the fit. Rows without
+    a gap. Even excluded injections in a selected cycle require a finite,
+    nonnegative concentration. Use zero only for a known zero dose.
+    Only selected positive doses contribute signals to the fit. Rows without
     ``Experiment`` are accepted when each trace is found in one loaded
     experiment only.
 
