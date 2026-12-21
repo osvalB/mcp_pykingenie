@@ -218,6 +218,12 @@ injections with ``Select=false``. Reapply any custom ``trim_time``.
 Each requested sample needs a selected positive dose. An empty list or a
 missing sample rejects the request before any dataset is replaced.
 
+Row numbers in validation errors start at 1 in the original sample table.
+For example, if the first injection of sample A is on row 25, an invalid
+dose is reported as ``Sample row 25 (A)`` even when rebuilding only A.
+Correct that row in ``sample_info`` and retry. The server skips rows for
+other samples during selective validation.
+
 Check the preview for A. The other datasets appear in
 ``retained_datasets`` and keep both fit families. Pass ``datasets=["A"]``
 to any subsequent uncertainty calculations as well. Omitting ``datasets``

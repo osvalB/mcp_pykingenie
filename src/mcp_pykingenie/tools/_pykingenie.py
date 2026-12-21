@@ -112,11 +112,11 @@ def _validate_exclusions(rows, invalid):
                 ) from exc
         if name is None:
             raise ValueError(
-                f"{prefix}: excluded injection may belong to a selected cycle for {row['SampleID']!r}. "
+                f"{prefix}: excluded injection may belong to a selected cycle. "
                 "Set Experiment to the name of a loaded experiment."
             )
         raise ValueError(
-            f"{prefix}: excluded injection in a selected cycle for {row['SampleID']!r}. "
+            f"{prefix}: excluded injection in a selected cycle. "
             "Provide one finite, nonnegative analyte concentration in μM. Use zero only for a known reference."
         )
 
@@ -171,21 +171,28 @@ def prepare_sample_rows(sample_info: list[Any], datasets: list[str] | None = Non
     if not isinstance(sample_info, list) or not sample_info:
         raise ValueError("Provide sample metadata with at least one selected, positive-concentration trace.")
 
+    # Keep the one-based positions from the supplied table, including when
+    # excluded injections are checked after the selected rows.
+    numbered_rows = list(enumerate(sample_info, 1))
     if datasets is not None:
         if not isinstance(datasets, list) or not datasets or any(not isinstance(name, str) or not name.strip() for name in datasets):
             raise ValueError("Specify at least one nonempty dataset name or omit datasets to replace all.")
         requested = set(datasets)
         # Filter by sample before validating traces. An unrelated, edited
         # sensor can be absent, and unselected injections still carry history.
-        sample_info = [
-            row for row in sample_info
+        numbered_rows = [
+            (index, row) for index, row in numbered_rows
             if isinstance(row, dict) and isinstance(row.get("SampleID"), str) and row["SampleID"] in requested
         ]
 
+    columns = {key for _, row in numbered_rows if isinstance(row, dict) for key in row}
     rows = []
     invalid_exclusions = []
-    for index, original in enumerate(sample_info, 1):
+    for index, original in numbered_rows:
         prefix = f"Sample row {index}"
+        sample_id = original.get("SampleID") if isinstance(original, dict) else None
+        if isinstance(sample_id, str) and sample_id.strip():
+            prefix += f" ({sample_id})"
         if not isinstance(original, dict) or type(original.get("Select")) is not bool:
             raise ValueError(f"{prefix}: Select must be true or false.")
         row = original.copy()
@@ -219,7 +226,7 @@ def prepare_sample_rows(sample_info: list[Any], datasets: list[str] | None = Non
         for key, minimum, default in (("Smax_ID", 0, None), ("Replicate", 1, 1),
                                       ("Analyte_location", 0, 0), ("Loading_location", 0, 0)):
             if key not in row and default is not None:
-                if any(isinstance(other, dict) and key in other for other in sample_info):
+                if key in columns:
                     raise ValueError(f"{prefix}: {key} is missing from this row.")
                 row[key] = default
             if type(row.get(key)) is not int or row[key] < minimum:
@@ -1342,7 +1349,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     Parameters
     ----------
     sample_info : list[dict] | str | None
-        Sample metadata records, or a JSON string with them.
+        Sample metadata records, or a JSON string with them. Validation
+        errors identify the original one-based row and its SampleID when
+        available, even when regenerating only selected datasets.
     trim_time : float
         Seconds left out of the kinetic fits at the start of each association
         and each dissociation, e.g. 1-5 s to skip the SPR bulk refractive

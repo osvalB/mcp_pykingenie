@@ -94,6 +94,15 @@ def test_selective_regeneration_preserves_excluded_injection_history(injections)
     assert len(fit.assoc_lst) == len(injections) - 1
 
 
+@pytest.mark.parametrize("field", ["Experiment", DOSE])
+def test_filtered_exclusion_error_identifies_original_row_and_sample(injections, field):
+    rows = [dict(injections[0], SampleID="unrelated", Select=False), *injections]
+    rows[1]["Select"] = False
+    rows[1][field] = None
+    with pytest.raises(ToolError, match=r"Sample row 2 \(AE\.A244\): .*selected cycle"):
+        kg.initiate_fitting_datasets(rows, datasets=["AE.A244"])
+
+
 def test_excluded_injection_can_lack_association_readings(injections):
     kg.load_octet_example()
     for row in injections:
@@ -149,7 +158,7 @@ def test_invalid_omitted_dose_in_inferred_cycle(injections, value):
     injections[4]["Select"] = False
     injections[4][DOSE] = value
     del injections[4]["Experiment"]
-    with pytest.raises(ToolError, match="Sample row 5: .*selected cycle"):
+    with pytest.raises(ToolError, match=r"Sample row 5 \(AE\.A244\): .*selected cycle"):
         kg.initiate_fitting_datasets(injections)
 
 
@@ -160,7 +169,7 @@ def test_invalid_omitted_dose_on_another_sensor_in_same_explicit_cycle(injection
         row["Cycle_ID"] = 0
     injections[0].update(Sensor=other, Select=False)
     injections[0][DOSE] = None
-    with pytest.raises(ToolError, match="Sample row 1: .*selected cycle"):
+    with pytest.raises(ToolError, match=r"Sample row 1 \(AE\.A244\): .*selected cycle"):
         kg.initiate_fitting_datasets(injections)
 
 
@@ -224,7 +233,7 @@ async def test_excluded_first_experiment_validation_preserves_fit_through_mcp(in
 def test_invalid_experiment_on_excluded_injection_in_inferred_cycle(injections, dose):
     injections[4].update(Select=False, Experiment="typo")
     injections[4][DOSE] = dose
-    with pytest.raises(ToolError, match="Sample row 5: .*Experiment"):
+    with pytest.raises(ToolError, match=r"Sample row 5 \(AE\.A244\): .*Experiment"):
         kg.initiate_fitting_datasets(injections)
 
 
@@ -234,7 +243,7 @@ def test_invalid_experiment_on_excluded_injection_linked_across_sensors(injectio
     for row in injections:
         row["Cycle_ID"] = 0
     injections[0].update(Sensor=other, Select=False, Experiment=None)
-    with pytest.raises(ToolError, match="Sample row 1: .*Experiment"):
+    with pytest.raises(ToolError, match=r"Sample row 1 \(AE\.A244\): .*Experiment"):
         kg.initiate_fitting_datasets(injections)
 
 
@@ -244,7 +253,7 @@ def test_ambiguous_excluded_experiment_requires_a_name_only_in_selected_cycle(in
         row["Cycle_ID"] = 0
     injections[0]["Select"] = False
     del injections[0]["Experiment"]
-    with pytest.raises(ToolError, match="Sample row 1: .*Experiment"):
+    with pytest.raises(ToolError, match=r"Sample row 1 \(AE\.A244\): .*Experiment"):
         kg.initiate_fitting_datasets(injections)
     injections[0]["Cycle_ID"] = 1
     kg.initiate_fitting_datasets(injections)

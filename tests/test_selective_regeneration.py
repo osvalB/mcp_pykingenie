@@ -103,6 +103,47 @@ async def test_selective_replacement_uses_only_requested_metadata(samples):
 
 
 @pytest.mark.asyncio
+async def test_mcp_validation_uses_original_sample_row_across_filters(prepared):
+    rows = kg.obtain_sample_info_table()
+    assert rows[24]["SampleID"] == "mut - imd"
+    await kg.run_kinetics_fitting()
+    before = saved("wt - imd")
+    rows[24]["[Analyte] (μM)"] = -1
+    async with Client(mcp) as client:
+        for names in (None, ["mut - imd"], ["mut - imd", "wt - imd"]):
+            for table in (rows, json.dumps(rows)):
+                result = await client.call_tool("initiate_fitting_datasets", {"sample_info": table, "datasets": names})
+                assert result.is_error
+                message = result.content[0].text
+                assert "Sample row 25 (mut - imd)" in message and "nonnegative" in message
+                assert saved("wt - imd") == before
+
+
+@pytest.mark.parametrize("field,value", [("Select", "yes"), ("Sensor", "missing"), ("Replicate", -1)])
+def test_interleaved_sample_errors_use_input_position(samples, field, value):
+    first = [dict(row, Select="invalid") for row in samples if row["SampleID"] == "first"]
+    second = [row for row in samples if row["SampleID"] == "second"]
+    rows = [row for pair in zip(first, second, strict=True) for row in pair]
+    rows[3][field] = value
+    with pytest.raises(ToolError, match=r"Sample row 4 \(second\)"):
+        kg.initiate_fitting_datasets(rows, datasets=["second", "second"])
+
+
+def test_unrelated_optional_columns_do_not_affect_validation(samples):
+    for row in samples:
+        if row["SampleID"] == "second":
+            del row["Replicate"]
+    rows = kg.prepare_sample_rows(samples, datasets=["second"])
+    assert rows and all(row["SampleID"] == "second" and row["Replicate"] == 1 for row in rows)
+
+
+def test_missing_sample_id_still_reports_the_original_row(samples):
+    del samples[1]["SampleID"]
+    with pytest.raises(ToolError, match="Sample row 2: SampleID must not be empty"):
+        kg.initiate_fitting_datasets(samples)
+
+
+@pytest.mark.asyncio
 async def test_reject_empty_unknown_and_unselected_names_before_changing_any_fit(samples):
     await kg.run_kinetics_fitting()
     before = kg.get_qc_results(detail="full")
