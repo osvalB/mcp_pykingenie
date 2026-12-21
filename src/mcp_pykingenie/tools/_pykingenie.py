@@ -85,8 +85,8 @@ def _cycle_key(name, row):
     return (name, row["Sensor"], start) if start is not None else None
 
 
-def _validate_excluded_doses(rows, invalid):
-    """Check omitted doses after resolving all selected traces, including later ones."""
+def _validate_exclusions(rows, invalid):
+    """Check unresolved experiments and doses against all selected cycles, including later traces."""
     selected = {}
     for row in rows:
         if not row["Select"]:
@@ -95,31 +95,37 @@ def _validate_excluded_doses(rows, invalid):
         if cycle is not None:  # Independent injections have no shared history.
             selected.setdefault(_cycle_scope(row), set()).add(cycle)
 
-    for prefix, row in invalid:
-        scope = _cycle_scope(row)
-        if scope not in selected:
+    for prefix, row, name in invalid:
+        cycles = selected.get(_cycle_scope(row))
+        if not cycles:
             continue
-        name = _history_experiment(row, prefix)
-        if name not in PY_KINETICS.experiments:
-            raise ValueError(f"{prefix}: set Experiment to identify the excluded injection's cycle.")
+        # With an unresolved name, check whether this injection could belong
+        # to any selected acquisition. Never use a candidate to repair a typo.
+        candidates = {cycle[0] for cycle in cycles if name is None or cycle[0] == name}
         try:
-            cycle = _cycle_key(name, row)
+            if not any(_cycle_key(candidate, row) in cycles for candidate in candidates):
+                continue
         except (IndexError, KeyError, TypeError, ValueError) as exc:
+            if name is not None:
+                raise ValueError(
+                    f"{prefix}: cannot identify the excluded injection's cycle. Check its locations and replicate."
+                ) from exc
+        if name is None:
             raise ValueError(
-                f"{prefix}: cannot identify the excluded injection's cycle. Check its locations and replicate."
-            ) from exc
-        if cycle not in selected[scope]:
-            continue
+                f"{prefix}: excluded injection may belong to a selected cycle for {row['SampleID']!r}. "
+                "Set Experiment to the name of a loaded experiment."
+            )
         raise ValueError(
             f"{prefix}: excluded injection in a selected cycle for {row['SampleID']!r}. "
             "Provide one finite, nonnegative analyte concentration in μM. Use zero only for a known reference."
         )
 
 
-def _history_experiment(row: dict[str, Any], prefix: str) -> str | None:
-    """Resolve an omitted step without requiring any signal readings."""
+def _history_experiment(row: dict[str, Any]) -> str | None:
+    """Infer a unique experiment only when the field is absent, without requiring signal readings."""
     if "Experiment" in row:
-        return row["Experiment"]
+        name = row["Experiment"]
+        return name if isinstance(name, str) and name.strip() and name in PY_KINETICS.experiments else None
     names = PY_KINETICS.experiment_names
     if len(names) == 1:
         return names[0]
@@ -134,10 +140,7 @@ def _history_experiment(row: dict[str, Any], prefix: str) -> str | None:
         except (ValueError, IndexError, KeyError, TypeError):
             continue
         matches.append(name)
-    if len(matches) > 1:
-        raise ValueError(f"{prefix}: the injection matches several experiments ({', '.join(matches)}). "
-                         "Set Experiment in the sample metadata.")
-    return matches[0] if matches else None
+    return matches[0] if len(matches) == 1 else None
 
 
 def prepare_sample_rows(sample_info: list[Any], datasets: list[str] | None = None) -> list[dict[str, Any]]:
@@ -199,12 +202,12 @@ def prepare_sample_rows(sample_info: list[Any], datasets: list[str] | None = Non
             row.setdefault("Replicate", 1)
             row.setdefault("Analyte_location", 0)
             row.setdefault("Loading_location", 0)
-            if not valid_dose:
-                invalid_exclusions.append((prefix, row))
+            name = _history_experiment(row)
+            if name is None or not valid_dose:
+                invalid_exclusions.append((prefix, row, name))
                 continue
-            row["Experiment"] = _history_experiment(row, prefix)
-            if row["Experiment"] is not None:
-                rows.append(row)
+            row["Experiment"] = name
+            rows.append(row)
             continue
 
         for key in ("Sensor", "SampleID"):
@@ -258,7 +261,7 @@ def prepare_sample_rows(sample_info: list[Any], datasets: list[str] | None = Non
     if not any(row["Select"] for row in rows):
         raise ValueError("Select at least one trace with a positive analyte concentration.")
     if invalid_exclusions:
-        _validate_excluded_doses(rows, invalid_exclusions)
+        _validate_exclusions(rows, invalid_exclusions)
     return rows
 
 
@@ -1331,9 +1334,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     preserves cycle history so the model can fit the initial occupancy after
     a gap. Even excluded injections in a selected cycle require a finite,
     nonnegative concentration. Use zero only for a known zero dose.
-    Only selected positive doses contribute signals to the fit. Rows without
-    ``Experiment`` are accepted when each trace is found in one loaded
-    experiment only.
+    Only selected positive doses contribute signals to the fit. For every
+    injection in a selected cycle, including excluded rows, ``Experiment``
+    must name a loaded experiment. Omit the field only if the experiment
+    can be inferred unambiguously. Blank, null and unknown names are invalid.
 
     Parameters
     ----------
@@ -1591,7 +1595,9 @@ async def calc_leave_one_out_errors(
     Each dataset's message includes the calculation status and combined
     uncertainty QC for available LOO and RSS results. Request structured=True
     for individual checks. With one fitted curve, use calc_rss_errors instead.
-    A failed retry retains the previous usable estimates for this kinetic fit.
+    A retry that produces no new usable estimates is marked failed. Previous
+    estimates for this kinetic fit remain available, and retained_snapshot_id
+    identifies the calculation that produced them.
     """
     selected = _qc.select_datasets(PY_KINETICS, datasets)
     rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
@@ -1726,6 +1732,9 @@ def get_qc_results(
 
     If classification fails, only that dataset and fit family receive
     postfit.flag="not_evaluated" with the error in postfit.reasons.
+    submission.postfit preserves the fitting tool's verdict. The original
+    PyKinGenie flag and reasons are in submission.native_postfit, including
+    warnings about unavailable QC. This field is null if no verdict was recorded.
     A failed optional diagnostic reports its own flag and reasons.
     The submission records selected_curves and fitted_curves counts, one-based
     excluded_curves and the reason for each omission in exclusion_details.
