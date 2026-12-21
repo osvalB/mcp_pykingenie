@@ -1370,10 +1370,11 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     sample_info : list[dict] | str | None
         Sample metadata records, or a JSON string with them.
     trim_time : float
-        Seconds left out of the kinetic fits at the start of each association
-        and each dissociation, e.g. 1-5 s to skip the SPR bulk refractive
-        index spike. The points are still plotted and the models still start
-        at each step start, so rates are not shifted. Default 0.
+        Finite, nonnegative number of seconds to omit from the start of each
+        association and dissociation in kinetic fits. For example, use 1-5 s
+        to skip the SPR bulk refractive index spike. The points are still
+        plotted and the models start at the original step times. Default 0.
+        Invalid values leave existing fits and uncertainty results unchanged.
 
     Returns
     -------
@@ -1381,8 +1382,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         A message listing the names of the generated fitting datasets.
     """
 
-    if trim_time < 0:
-        raise ToolError("trim_time must be zero or positive.")
+    if not math.isfinite(trim_time) or trim_time < 0:
+        raise ToolError("trim_time must be a finite, nonnegative number of seconds.")
 
     if sample_info is None:
         sample_info = obtain_sample_info_table()
