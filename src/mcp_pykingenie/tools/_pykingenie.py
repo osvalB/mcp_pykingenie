@@ -5,6 +5,7 @@ import json
 import math
 import warnings
 from collections import Counter
+from copy import copy
 from decimal import Decimal
 
 import pandas as pd
@@ -13,7 +14,7 @@ import numpy as np
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 from ._fit_sources import invalidate_fits, record_sources, sensor_edits
 
-from ._fit_state import family_view
+from ._fit_state import family_view, publish_preparation
 from . import _qc
 from datetime import datetime
 from typing import Any, Literal
@@ -1349,6 +1350,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
     Set structured=True for pre-fit eligibility under steady_state_model and fit_sigma.
+    If the preview raises an exception, all existing fits and results are preserved.
+    A blocked or disabled verdict still completes preparation.
     A template for the JSON representation can be generated using the
     ``obtain_sample_info_table`` tool. The user can edit the JSON string to select
     only the data they want to fit, change analyte concentrations, change sample
@@ -1406,13 +1409,14 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
-    # PyKinGenie replaces the selection atomically after validating it.
+    # PyKinGenie assigns a fresh registry, QC mapping and combined results
+    # table on generation. Share the measurements until the preview succeeds.
+    staged = copy(PY_KINETICS)
     table = pd.DataFrame(rows)
-    PY_KINETICS.generate_fittings(table, trim_time=trim_time)
-    record_sources(PY_KINETICS, table)
+    staged.generate_fittings(table, trim_time=trim_time)
+    record_sources(staged, table)
 
-    # Find the names of the generated fittings
-    fitting_names = PY_KINETICS.fittings_names
+    fitting_names = staged.fittings_names
 
     # Return a message with the all the names of the generated datasets
     message = "Fitting datasets generated with the following names:\n"
@@ -1424,9 +1428,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
             message += f"Converted {unit} to μM (×{factor}) for {sample} in {count} row{'s' if count != 1 else ''}.\n"
 
     if structured:
-        preview = _qc.prefit(PY_KINETICS, fitting_names, steady_state_model, fit_sigma)
-        return {"message": message, "datasets": [{"Dataset": name, "prefit": data} for name, data in preview.items()]}
-    return message
+        preview = _qc.prefit(staged, fitting_names, steady_state_model, fit_sigma)
+        result = {"message": message, "datasets": [{"Dataset": name, "prefit": data} for name, data in preview.items()]}
+    publish_preparation(PY_KINETICS, staged)
+    return result if structured else message
 
 
 @mcp.tool()
@@ -1661,7 +1666,9 @@ def get_qc_results(
 ) -> list[dict[str, Any]]:
     """Review eligibility and current QC by dataset and family without refitting.
 
-    If classification fails, only that dataset and fit family receive
+    If pre-fit QC fails, that dataset reports "not_evaluated" for both
+    fit types with the reason for each in prefit.reasons.
+    If post-fit classification fails, only that dataset and fit family receive
     postfit.flag="not_evaluated" with the error in postfit.reasons.
     submission.postfit preserves the fitting tool's verdict. The original
     PyKinGenie flag and reasons are in submission.native_postfit, including
@@ -1676,6 +1683,8 @@ def get_qc_results(
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
     """
+    if stage in ("all", "prefit") and steady_state_model not in STEADY_STATE_FITTING_MODELS:
+        raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
     return _qc.reports(PY_KINETICS, stage=stage, datasets=datasets, detail=detail,
                        kind=kind, steady_state_model=steady_state_model, fit_sigma=fit_sigma)
 

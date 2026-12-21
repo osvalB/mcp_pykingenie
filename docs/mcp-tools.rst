@@ -235,6 +235,18 @@ selected (``selected_curves``) and how many contributed measurements
 Blocked or failed attempts have a null fitted count. Read the same record
 later under ``submission`` in ``get_qc_results``.
 
+With ``initiate_fitting_datasets(structured=True)``, the server prepares the
+selection and checks eligibility before replacing existing fits. If a
+pre-fit check raises an exception, the error names the dataset and gives
+the reason. All previous fits, QC records and uncertainty results remain
+available. A ``blocked`` or ``disabled`` verdict still completes preparation.
+
+Later, ``get_qc_results`` checks each dataset independently. If a pre-fit
+check raises an exception, only that dataset reports ``not_evaluated``
+for both ``prefit.kinetics`` and ``prefit.steady_state``. The explanation
+appears under each fit type in ``prefit.reasons``. Other checks and saved
+submission records remain available.
+
 The pre-fit preview lists proposed steady-state exclusions. A forced fit
 can override that recommendation. PyKinGenie's post-fit verdict is reported
 separately and can be ``pass`` even when a trace was omitted.
