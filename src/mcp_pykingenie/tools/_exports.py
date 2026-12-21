@@ -114,6 +114,11 @@ def get_export_data(kind: str) -> list[dict[str, Any]]:
     """
     Return fitting datasets or fitted curves as records, without fitting.
 
+    For kinetic traces, ``Analyte_concentration_micromolar`` labels the injected
+    dose in both phases. Use ``create_export_df`` to distinguish the concentration
+    in each phase from the injected dose. Use ``export_kingenie_surface_csv``
+    to save sensorgrams that PyKinGenie can read again.
+
     Parameters
     ----------
     kind : str

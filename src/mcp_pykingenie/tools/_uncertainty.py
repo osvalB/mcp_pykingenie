@@ -1,9 +1,11 @@
 """Calculate uncertainty explicitly and read saved PyKinGenie evidence separately."""
 
+from copy import copy, deepcopy
+
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
 
-from ._fit_state import family_view
+from ._fit_state import family_view, stage_settings, verdict
 
 
 def _evidence(fit, method):
@@ -12,79 +14,186 @@ def _evidence(fit, method):
     return getattr(fit, "df_fit_loo_details", None)
 
 
+def _contributing_methods(qc):
+    checks = qc.get("checks", {})
+    methods = []
+    if any(key.startswith("loo_") for key in checks):
+        methods.append("loo")
+    if "rss_precision" in checks:
+        methods.append("rss")
+    return methods
+
+
+def uncertainty_message(qc):
+    """Explain the combined verdict separately from the latest calculation's status."""
+    parts = [f"Uncertainty QC = {qc['flag']}."]
+    methods = [method.upper() for method in _contributing_methods(qc)]
+    if methods:
+        parts.append(f"The verdict uses {' and '.join(methods)}.")
+    return " ".join([*parts, *qc["reasons"]])
+
+
+def _compact(attempt):
+    """Keep per-omission data in the latest full report only."""
+    return {key: value for key, value in attempt.items() if key != "retry_omissions"}
+
+
+def record_calculation(submission, method, outcome, quality, config):
+    """Save the assessment once, separately from later reclassification of the same evidence."""
+    if outcome["status"] != "not_applicable":
+        outcome["snapshot_id"] = len(submission.uncertainty_snapshots) + 1
+        if outcome.get("previous_evidence_retained"):
+            previous = submission.calculations.get(method, {})
+            outcome["retained_snapshot_id"] = previous.get("retained_snapshot_id", previous.get("snapshot_id"))
+        # Only capture the verdict itself. Including calculations or history
+        # here would recursively copy older reports on every retry.
+        assessment = {key: quality[key] for key in ("flag", "reasons", "checks")}
+        assessment["methods"] = _contributing_methods(quality)
+        snapshot = {"method": method, **_compact(outcome), "qc_config": config, "posterror": assessment}
+        submission.uncertainty_snapshots.append(deepcopy(snapshot))
+    submission.calculations[method] = outcome
+    quality["calculations"][method] = _compact(outcome)
+
+
+def _classify_one(view, name, fit, detail):
+    """Limit the analyzer's batch classifier to one already validated fit."""
+    single = copy(view)
+    single.fittings = {name: fit}
+    single.fittings_names = [name]
+    data = single.classify_posterror_qc().get(name, {})
+    checks = data.get("checks", {})
+    result = {
+        "flag": data.get("flag", "not_evaluated"),
+        "reasons": data.get("reasons", []),
+        "checks": {key: check["flag"] for key, check in checks.items()},
+    }
+    if detail != "summary":
+        result["diagnostics"] = {}
+    if detail in ("parameters", "full"):
+        result["parameters"] = data.get("parameters", [])
+        for key, check in checks.items():
+            result["diagnostics"][key] = {"parameters": check["parameters"], "reasons": check["reasons"]}
+    if detail in ("curves", "full"):
+        for key, check in checks.items():
+            if "omissions" in check:
+                result["diagnostics"].setdefault(key, {})["omissions"] = check["omissions"]
+        if "loo_influence" in checks:
+            result["most_influential"] = checks["loo_influence"]["parameters"]
+    return result
+
+
 def posterror(view, kind, detail="summary"):
-    """Use only recorded methods. Preserve upstream parameter roles and individual flags."""
-    checks = view.classify_posterror_qc()
+    """Keep raw evidence and calculation status available even if classification fails."""
     results = {}
     for name, fit in view.fittings.items():
-        data = checks.get(name, {})
-        individual = data.get("checks", {})
-        result = {
-            "flag": data.get("flag", "not_evaluated" if view.posterror_qc else "disabled"),
-            "reasons": data.get("reasons", []),
-            "checks": {key: check["flag"] for key, check in individual.items()},
-            "calculations": fit._mcp_submissions[kind].calculations,
-        }
-        if kind == "kinetics":
-            # The 1.1.0 helper used by all three LOO checks accounts for masked
-            # injections, trimming and dissociation-only amplitudes.
-            result["loo_applicable"] = _loo_applicable(fit)
-        if view.posterror_qc and detail != "summary":
-            result["diagnostics"] = {}
-            if detail in ("parameters", "full"):
-                result["parameters"] = data.get("parameters", [])
-                for key, check in individual.items():
-                    result["diagnostics"][key] = {"parameters": check["parameters"], "reasons": check["reasons"]}
-            if detail in ("curves", "full"):
-                for key, check in individual.items():
-                    if "omissions" in check:
-                        result["diagnostics"].setdefault(key, {})["omissions"] = check["omissions"]
-                if "loo_influence" in individual:
-                    result["most_influential"] = individual["loo_influence"]["parameters"]
-                for method, label in (("loo", "omissions"), ("rss", "endpoints")):
-                    table = _evidence(fit, method)
-                    if table is not None:
-                        result[label] = table
+        submission = fit._mcp_submissions[kind]
+        result = {**verdict(view.posterror_qc, None), "checks": {}}
+        if detail == "full":
+            result["calculations"] = submission.calculations
+            result["snapshots"] = submission.uncertainty_snapshots
+        else:
+            result["calculations"] = {key: _compact(value) for key, value in submission.calculations.items()}
+        try:
+            if kind == "kinetics":
+                result["loo_applicable"] = _loo_applicable(fit)
+            if view.posterror_qc:
+                result.update(_classify_one(view, name, fit, detail))
+        except Exception as exc:  # noqa: BLE001 - a QC error belongs to this dataset alone
+            if view.posterror_qc:
+                result["reasons"] = [f"Uncertainty QC could not be evaluated ({str(exc) or type(exc).__name__})."]
+                if detail != "summary":
+                    result["diagnostics"] = {}
+                if detail in ("parameters", "full"):
+                    result["parameters"] = []
+        if view.posterror_qc and detail in ("curves", "full"):
+            for method, label in (("loo", "omissions"), ("rss", "endpoints")):
+                table = _evidence(fit, method)
+                if table is not None:
+                    result[label] = table
         results[name] = result
     return results
 
 
-def _calculate_one(view, fit, method):
-    """Profile the original model or refit omissions for just this dataset."""
-    if method == "loo" and not _loo_applicable(fit):
-        return {"status": "not_applicable", "reason": "LOO needs two fitted curves. Use calc_rss_errors."}
+def _usable_loo(summary):
+    """PyKinGenie populates a parameter only after two usable refits."""
+    return summary is not None and summary.notna().any(axis=None)
 
+
+def _calculate_loo(fit):
+    """Replace the current LOO evidence only when the retry yields estimates."""
+    # The native LOO method replaces the snapshot at this key even when
+    # every omission fails. Keep the independent pre-retry snapshot itself.
+    key = fit.save_fit_result()
+    previous = fit.fit_results[key]
+    retain = bool(_usable_loo(previous.get("df_fit_loo")))
+    failure = {"status": "failed", "previous_evidence_retained": retain}
+    try:
+        fit.calc_leave_one_out_errors()
+    except Exception as exc:  # noqa: BLE001 - the optimizer may abort before producing any rows
+        failure["reason"] = str(exc)
+    else:
+        if _usable_loo(getattr(fit, "df_fit_loo", None)):
+            return {"status": "completed"}
+        failure["reason"] = "No parameter has two usable leave-one-out estimates."
+        omissions = _evidence(fit, "loo")
+        if omissions is not None and not omissions.empty:
+            counts = omissions["Status"].value_counts().to_dict()
+            failure["omission_counts"] = counts
+            if counts.get("failed"):
+                failure["reason"] = f"{counts['failed']} of {len(omissions)} refits failed. " + failure["reason"]
+            if retain:
+                failure["retry_omissions"] = omissions
+        if not retain:
+            # With no usable prior summary the new omissions are the only
+            # evidence for coverage and should stay available in the fitter.
+            return failure
+
+    # Restore all model-specific LOO outputs, including individual rates.
+    # calculate() saves this state back into the configuration history.
+    fit.fit_results[key] = previous
+    fit.restore_fit_result(key)
+    return failure
+
+
+def _calculate_rss(view, fit):
+    """Profile the original model for just this dataset."""
     saved = fit.save_fit_result()
     try:
-        if method == "rss":
-            # Omitted overrides tell PyKinGenie to use the saved fit settings.
-            view.calculate_asymmetric_error()
-            table = _evidence(fit, method)
-            if table is None or table.empty:
-                return {"status": "failed", "reason": "No RSS profile endpoints were returned."}
-            if not table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
-                return {"status": "incomplete", "reason": "Inspect endpoint statuses in get_rss_results."}
-        else:
-            # Calling the fitter directly preserves exceptions which the batch
-            # method replaces with a failed-fitter list.
-            fit.calc_leave_one_out_errors()
-            if fit.df_fit_loo is None or fit.df_fit_loo.isna().all(axis=None):
-                return {"status": "failed", "reason": "No parameter has two usable leave-one-out estimates."}
+        # Omitted overrides tell PyKinGenie to use the saved fit settings.
+        view.calculate_asymmetric_error()
+        table = _evidence(fit, "rss")
+        if table is None or table.empty:
+            return {"status": "failed", "reason": "No RSS profile endpoints were returned."}
+        if not table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
+            return {"status": "incomplete", "reason": "Inspect endpoint statuses in get_rss_results."}
     except Exception as exc:  # noqa: BLE001 - isolate optimizer failures to this dataset
         fit.restore_fit_result(saved)
         return {
             "status": "failed",
             "reason": str(exc),
-            "previous_evidence_retained": _evidence(fit, method) is not None,
+            "previous_evidence_retained": _evidence(fit, "rss") is not None,
         }
     return {"status": "completed"}
 
 
 def calculate(analysis, names, method):
     """Report every requested dataset, including those without a current kinetic fit."""
+    if not names:
+        if analysis.fittings_names:
+            raise ToolError("No datasets selected. Specify at least one dataset or omit datasets to use all.")
+        raise ToolError(
+            "No fitting datasets are available. Run initiate_fitting_datasets followed by "
+            "run_kinetics_fitting before calculating uncertainty."
+        )
     rows = []
+    config = stage_settings(analysis, "posterror")
     for name in names:
-        row = {"Dataset": name, "kind": "kinetics", "method": method}
+        row = {
+            "Dataset": name,
+            "kind": "kinetics",
+            "method": method,
+            "posterror": verdict(analysis.posterror_qc, None),
+        }
         rows.append(row)
         try:
             view = family_view(analysis, "kinetics", fitted_only=True, activate=True, names=[name])
@@ -95,11 +204,26 @@ def calculate(analysis, names, method):
         if fit is None:
             row.update(status="skipped", reason="No current kinetic fit.")
             continue
-        outcome = _calculate_one(view, fit, method)
+        if method == "loo":
+            try:
+                applicable = _loo_applicable(fit)
+            except Exception as exc:  # noqa: BLE001 - do not start refits without eligibility
+                reason = f"LOO eligibility could not be evaluated ({str(exc) or type(exc).__name__})."
+                row.update(status="skipped", reason=reason)
+                if analysis.posterror_qc:
+                    row["posterror"]["reasons"] = [reason]
+                continue
+            if applicable:
+                outcome = _calculate_loo(fit)
+            else:
+                outcome = {"status": "not_applicable", "reason": "LOO needs two fitted curves. Use calc_rss_errors."}
+        else:
+            outcome = _calculate_rss(view, fit)
         fit.save_fit_result()
-        fit._mcp_submissions["kinetics"].calculations[method] = outcome
+        quality = posterror(view, "kinetics")[name]
+        record_calculation(fit._mcp_submissions["kinetics"], method, outcome, quality, config)
         row.update(outcome)
-        row["posterror"] = posterror(view, "kinetics")[name]
+        row["posterror"] = quality
     return rows
 
 
@@ -112,7 +236,8 @@ def rss_records(analysis, names, kind):
         view = family_view(analysis, family, fitted_only=True, names=names)
         for name, fit in view.fittings.items():
             table = _evidence(fit, "rss")
-            attempt = fit._mcp_submissions[family].calculations.get("rss")
+            submission = fit._mcp_submissions[family]
+            attempt = submission.calculations.get("rss")
             if table is None and not attempt:
                 continue
             rows.append(
@@ -120,6 +245,7 @@ def rss_records(analysis, names, kind):
                     "Dataset": name,
                     "kind": family,
                     "calculation": attempt or {"status": "recorded_during_fit"},
+                    "snapshots": submission.snapshots_for("rss"),
                     "intervals": table if table is not None else [],
                 }
             )

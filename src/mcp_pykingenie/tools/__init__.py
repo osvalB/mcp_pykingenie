@@ -29,6 +29,7 @@ from ._plotting_xy import (
     plot_steady_state_residuals,
     plot_kinetics_residuals,
 )
+from ._surface_csv import export_kingenie_surface_csv
 from ._exports import (
     get_export_availability,
     get_export_data,
@@ -71,4 +72,5 @@ __all__ = [
     "plot_kinetics_residuals",
     "get_export_availability",
     "get_export_data",
+    "export_kingenie_surface_csv",
 ]
