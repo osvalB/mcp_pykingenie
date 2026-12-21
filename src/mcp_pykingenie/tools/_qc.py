@@ -51,30 +51,42 @@ def _selected_view(analysis, names):
     return view
 
 
-def prefit(analysis, names, model, fit_sigma, detail="summary"):
-    """Preview eligibility under current settings, independently of archived fits."""
-    view = _selected_view(analysis, names)
-    try:
-        checks = view.classify_fittings(steady_state_model=model, fit_sigma=fit_sigma)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+def _prefit_check(analysis, name, model, fit_sigma, detail):
+    """Evaluate both fit types together, as PyKinGenie does for each dataset."""
+    if analysis.prefit_qc is False:
+        return dict.fromkeys(KINDS, "disabled")
+    view = _selected_view(analysis, [name])
+    checks = view.classify_fittings(steady_state_model=model, fit_sigma=fit_sigma)
+    data = checks.get(name, {})
+    flags = data.get("flags", [])
+    record = {}
+    for kind in KINDS:
+        record[kind] = next(
+            (flag.removeprefix(kind + "_") for flag in flags if flag.startswith(kind + "_")), "not_evaluated"
+        )
+    for key in ("reasons", "excluded_curves"):
+        if key in data:
+            record[key] = data[key]
+    if detail in ("curves", "full"):
+        record.update({k: v for k, v in data.items() if k != "flags"})
+    return json_value(record)
+
+
+def prefit(analysis, names, model, fit_sigma, detail="summary", *, isolate_errors=False):
+    """Abort preparation and submission on errors. Only read-only reports can be partial."""
     results = {}
     for name in names:
-        data = checks.get(name, {})
-        flags = data.get("flags", [])
-        missing = "disabled" if analysis.prefit_qc is False else "not_evaluated"
-        record = {"steady_state_model": model, "fit_sigma": fit_sigma}
-        for kind in KINDS:
-            record[kind] = next(
-                (flag.removeprefix(kind + "_") for flag in flags if flag.startswith(kind + "_")), missing
-            )
-        for key in ("reasons", "excluded_curves"):
-            if key in data:
-                record[key] = data[key]
-        if detail in ("curves", "full"):
-            record.update({k: v for k, v in data.items() if k != "flags"})
-        results[name] = record
-    return json_value(results)
+        try:
+            record = _prefit_check(analysis, name, model, fit_sigma, detail)
+        except Exception as exc:
+            reason = f"Pre-fit QC could not be evaluated ({str(exc) or type(exc).__name__})."
+            if not isolate_errors:
+                raise ToolError(f"{name}: {reason}") from exc
+            # Both fit types depend on the same native eligibility calculation.
+            record = dict.fromkeys(KINDS, "not_evaluated")
+            record["reasons"] = dict.fromkeys(KINDS, reason)
+        results[name] = {"steady_state_model": model, "fit_sigma": fit_sigma, **record}
+    return results
 
 
 def _fit_settings(options):
@@ -314,7 +326,7 @@ def reports(
     show_post = stage in ("all", "postfit")
     show_error = stage in ("all", "posterror")
     if show_pre:
-        preview = prefit(analysis, names, steady_state_model, fit_sigma, detail)
+        preview = prefit(analysis, names, steady_state_model, fit_sigma, detail, isolate_errors=True)
     rows = []
     for family in KINDS if kind == "all" else [kind]:
         if show_post or show_error:
