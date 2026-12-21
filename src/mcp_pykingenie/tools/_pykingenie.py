@@ -63,14 +63,36 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     return None
 
 
-def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
-    """
-    Check sample metadata and return the selected rows with an experiment each.
+def _history_experiment(row: dict[str, Any], prefix: str) -> str | None:
+    """Resolve an omitted step without requiring any signal readings."""
+    if "Experiment" in row:
+        return row["Experiment"]
+    names = PY_KINETICS.experiment_names
+    if len(names) == 1:
+        return names[0]
 
-    Rows that are not selected or have a zero analyte concentration (reference
-    traces) are left out. Each remaining row is matched to the one loaded
-    experiment that has its association and dissociation data, so the
-    ``Experiment`` column is filled in when it is missing.
+    matches = []
+    for name in names:
+        try:
+            PY_KINETICS.experiments[name].get_step_xy(
+                row["Sensor"], row["Loading_location"], row["Analyte_location"],
+                replicate=row["Replicate"], type="x",
+            )
+        except (ValueError, IndexError, KeyError, TypeError):
+            continue
+        matches.append(name)
+    if len(matches) > 1:
+        raise ValueError(f"{prefix}: the injection matches several experiments ({', '.join(matches)}). "
+                         "Set Experiment in the sample metadata.")
+    return matches[0] if matches else None
+
+
+def prepare_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
+    """
+    Validate the selection and preserve injection history for PyKinGenie.
+
+    Only selected positive doses need complete traces. PyKinGenie uses the
+    remaining rows to identify cycle starts and gaps in the selected traces.
 
     Parameters
     ----------
@@ -80,7 +102,7 @@ def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
     Returns
     -------
     list of dict
-        Selected rows, each with an ``Experiment`` value.
+        Injection records with resolved experiment names and selection flags.
 
     Raises
     ------
@@ -91,21 +113,29 @@ def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
     if not isinstance(sample_info, list) or not sample_info:
         raise ValueError("Provide sample metadata with at least one selected, positive-concentration trace.")
 
-    selected = []
+    rows = []
     for index, original in enumerate(sample_info, 1):
         prefix = f"Sample row {index}"
         if not isinstance(original, dict) or type(original.get("Select")) is not bool:
             raise ValueError(f"{prefix}: Select must be true or false.")
-        if not original["Select"]:
-            continue
-
         row = original.copy()
         concentration_keys = [key for key in row if "[Analyte]" in key]
         concentration = row[concentration_keys[0]] if len(concentration_keys) == 1 else None
         if type(concentration) not in (int, float) or not math.isfinite(concentration) or concentration < 0:
+            if not row["Select"]:
+                continue
             raise ValueError(f"{prefix}: provide one finite, nonnegative analyte concentration in μM.")
-        # PyKinGenie leaves zero-concentration references out of the fit.
-        if concentration == 0:
+        row["Select"] = row["Select"] and concentration > 0
+
+        # Keep omitted doses in acquisition order. PyKinGenie filters these by
+        # sample, sensor and explicit cycle before reading the relevant steps.
+        if not row["Select"]:
+            row.setdefault("Replicate", 1)
+            row.setdefault("Analyte_location", 0)
+            row.setdefault("Loading_location", 0)
+            row["Experiment"] = _history_experiment(row, prefix)
+            if row["Experiment"] is not None:
+                rows.append(row)
             continue
 
         for key in ("Sensor", "SampleID"):
@@ -150,11 +180,11 @@ def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
             raise ValueError(f"{prefix}: the trace matches several experiments ({', '.join(candidates)}). "
                              "Set Experiment in the sample metadata.")
         row["Experiment"] = candidates[0]
-        selected.append(row)
+        rows.append(row)
 
-    if not selected:
+    if not any(row["Select"] for row in rows):
         raise ValueError("Select at least one trace with a positive analyte concentration.")
-    return selected
+    return rows
 
 
 def current_hour_min_sec():
@@ -1215,8 +1245,10 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     default table is used.
 
     The metadata is checked before the existing fitting objects are reset, so
-    invalid or ambiguous rows leave the current fits untouched. Unselected rows
-    and zero-concentration references are left out. Rows without
+    invalid or ambiguous rows leave the current fits untouched. To exclude a
+    single-cycle injection, keep its row and set ``Select`` to false. This
+    preserves cycle history so the model can fit the initial occupancy after
+    a gap. Only selected positive doses contribute signals to the fit. Rows without
     ``Experiment`` are accepted when each trace is found in one loaded
     experiment only.
 
@@ -1248,12 +1280,12 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
                 sample_info = json.loads(sample_info)
             except json.JSONDecodeError as exc:
                 raise ValueError("Sample metadata is not valid JSON.") from exc
-        selected = select_sample_rows(sample_info)
+        rows = prepare_sample_rows(sample_info)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
     # PyKinGenie replaces the selection atomically after validating it.
-    PY_KINETICS.generate_fittings(pd.DataFrame(selected), trim_time=trim_time)
+    PY_KINETICS.generate_fittings(pd.DataFrame(rows), trim_time=trim_time)
 
     # Find the names of the generated fittings
     fitting_names = PY_KINETICS.fittings_names
