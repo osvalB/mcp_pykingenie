@@ -27,7 +27,7 @@ def _contributing_methods(qc):
 def uncertainty_message(qc):
     """Explain the combined verdict separately from the latest calculation's status."""
     parts = [f"Uncertainty QC = {qc['flag']}."]
-    methods = [method.upper() for method in _contributing_methods(qc)]
+    methods = [method.upper() for method in qc.get("methods", [])]
     if methods:
         parts.append(f"The verdict uses {' and '.join(methods)}.")
     return " ".join([*parts, *qc["reasons"]])
@@ -47,8 +47,7 @@ def record_calculation(submission, method, outcome, quality, config):
             outcome["retained_snapshot_id"] = previous.get("retained_snapshot_id", previous.get("snapshot_id"))
         # Only capture the verdict itself. Including calculations or history
         # here would recursively copy older reports on every retry.
-        assessment = {key: quality[key] for key in ("flag", "reasons", "checks")}
-        assessment["methods"] = _contributing_methods(quality)
+        assessment = {key: quality[key] for key in ("flag", "reasons", "checks", "methods")}
         snapshot = {"method": method, **_compact(outcome), "qc_config": config, "posterror": assessment}
         submission.uncertainty_snapshots.append(deepcopy(snapshot))
     submission.calculations[method] = outcome
@@ -110,6 +109,7 @@ def posterror(view, kind, detail="summary"):
                 table = _evidence(fit, method)
                 if table is not None:
                     result[label] = table
+        result["methods"] = _contributing_methods(result)
         results[name] = result
     return results
 

@@ -22,14 +22,19 @@ Review one dataset
 #. For a quick assessment, request ``get_qc_results``. No calculation starts
    when you inspect results. A kinetic fit with no saved uncertainty
    estimates normally returns ``posterror.flag = "not_evaluated"``.
-#. For kinetic robustness, use ``calc_leave_one_out_errors`` when
-   ``posterror.loo_applicable`` is true. For a full assessment, also call
-   ``calc_rss_errors``. With a single fitted curve, use RSS alone.
+#. For kinetic robustness, call ``calc_leave_one_out_errors`` with
+   ``structured=true``. The tool checks eligibility before refitting.
+   For a full assessment, run ``calc_rss_errors`` even if LOO was skipped,
+   was inapplicable or failed. With a single fitted curve, use RSS alone.
    Steady-state fits already include RSS profiles.
-#. Review ``posterror.checks`` to see which methods contributed to the
-   combined verdict. Report the quality limitations with the estimates
-   and units. A failed uncertainty calculation leaves the fit and its
-   post-fit verdict available.
+#. Report each method's ``status`` and any ``reason`` from its response.
+   A skipped calculation may leave no saved record. A failed calculation
+   leaves the fit and its post-fit verdict available.
+#. Call ``get_qc_results(stage="posterror")`` for the relevant fit family.
+   Report the combined verdict and the methods in ``posterror.methods``.
+   Inspect ``posterror.checks`` for individual verdicts. For example, if
+   LOO was skipped and RSS alone passed, report both outcomes and attribute
+   the pass to RSS. Include limitations and units alongside estimates.
 
 Run the packaged Octet example from a project checkout with
 ``uv run python examples/surface_qc.py``. The

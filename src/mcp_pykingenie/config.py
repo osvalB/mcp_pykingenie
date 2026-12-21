@@ -3,7 +3,6 @@ from datetime import datetime
 
 from .paths import get_example_data_root, get_user_data_root
 
-
 SKIP_USER_DATA_INIT = os.environ.get("MCP_PYKINGENIE_SKIP_USER_DATA_INIT") == "1"
 
 # Define the paths to the project data directories.
@@ -47,11 +46,12 @@ def build_server_instructions(data_dir: str) -> str:
         "only as needed. Missing evidence (not_evaluated) and disabled checks never mean pass. "
         "Never relax thresholds, disable checks or use force=true without an explicit request.\n"
         "For a quick review, report existing evidence. For kinetic robustness use "
-        "calc_leave_one_out_errors with structured=true when loo_applicable. For full "
-        "uncertainty also use calc_rss_errors. With one fitted curve use RSS alone. "
-        "Steady-state fits already include RSS profiles. Review posterror QC before "
-        "interpreting reliability. Report units, uncertainty methods, limitations and "
-        "failed calculations alongside estimates.\n"
+        "calc_leave_one_out_errors with structured=true. For full uncertainty run "
+        "calc_rss_errors even if LOO is skipped, inapplicable or fails. With one fitted "
+        "curve use RSS alone. Steady-state fits already include RSS profiles. Report "
+        "each method's status and reason from its response, then the combined QC flag "
+        "and contributing posterror.methods from get_qc_results. Report units and "
+        "limitations alongside estimates.\n"
         f"Plots and generated files for this session are saved in: {data_dir}"
     )
 

@@ -1668,8 +1668,10 @@ def get_qc_results(
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
-    Post-error QC reads recorded LOO and RSS evidence only. Missing evidence
-    is not_evaluated. No stage starts a fit or estimates uncertainty.
+    For a fitted dataset, posterror.methods lists the methods contributing
+    to the current verdict. Read each calculation's response for its status
+    and any reason for skipping it. Missing evidence is not_evaluated.
+    No stage starts a fit or estimates uncertainty.
     """
     return _qc.reports(PY_KINETICS, stage=stage, datasets=datasets, detail=detail,
                        kind=kind, steady_state_model=steady_state_model, fit_sigma=fit_sigma)
