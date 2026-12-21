@@ -1614,6 +1614,9 @@ def get_rss_results(
 ) -> list[dict[str, Any]]:
     """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting.
 
+    If 95% CI regions contains multiple pairs, report each range separately.
+    The outer limits span unsupported gaps. Report any Region error even if
+    both endpoints resolved. See rss_region_notes for these cases.
     Snapshots preserve the uncertainty QC verdict and settings at each RSS calculation.
     """
     names = _qc.select_datasets(PY_KINETICS, datasets)

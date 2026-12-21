@@ -219,7 +219,7 @@ The three stages are ``prefit``, ``postfit`` and ``posterror``.
    * - ``calc_rss_errors``
      - Calculate kinetic 95% profile-RSS intervals and report combined post-error QC.
    * - ``get_rss_results``
-     - Read saved intervals, endpoint statuses, failure reasons and retry factors.
+     - Read saved intervals, confidence regions, endpoint statuses, failure reasons and retry factors.
    * - ``check_kinetics_fit_rmse``
      - Inspect individual kinetic phases and flagged traces. Use the combined classifier for overall fit quality.
    * - ``check_inter_step_correction``
@@ -260,6 +260,13 @@ The fitting and LOO messages show the verdict for each dataset, including
 can still fail QC. If LOO fails to run, a verdict may still be available
 from saved RSS intervals. In structured results, read ``posterror.flag``
 and ``posterror.reasons`` alongside the calculation status.
+
+For disconnected RSS profiles, report the pairs in ``95% CI regions``
+separately. Check ``Region error`` even when both endpoints resolved.
+``get_rss_results`` includes ``rss_region_notes`` for these cases. The QC
+summary also reports the ranges or any error missing from the native
+reasons. These notes leave the QC verdict unchanged.
+See :ref:`rss-confidence-regions`.
 
 Use ``get_qc_results(stage="posterror", detail="full")`` to compare the
 current verdict with ``posterror.snapshots``. Each kinetic LOO or RSS

@@ -88,12 +88,31 @@ JSON ``null``. Curve numbers start at one.
 ``get_leave_one_out_results`` returns the original summary by default.
 Use ``detail="omissions"`` for individual trials, including failed refits
 and reasons, or ``detail="full"`` for both tables and calculation status.
+
+.. _rss-confidence-regions:
+
+Report RSS confidence regions
+-----------------------------
+
 ``get_rss_results`` defaults to kinetics. Specify ``kind="steady_state"``
-for equilibrium profiles. Check both endpoint statuses, reasons and the
-bound factors tried before quoting a 95% interval. An incomplete profile
-can have only one resolved limit. After a failed retry, inspect
-``previous_evidence_retained`` to see whether earlier estimates are still
-present.
+for equilibrium profiles. Check both endpoint statuses, reasons and bound
+factors before quoting limits. If only one endpoint resolved, identify
+which limit is available. After a failed retry, inspect
+``previous_evidence_retained`` to see whether earlier estimates are still present.
+
+Even when both endpoints resolve, the RSS profile can have gaps. Check
+``95% CI regions`` for each parameter. If it contains multiple pairs, report
+each supported range separately with its units. The outer endpoints alone
+include unsupported values.
+
+For example, a synthetic two-site steady-state fit supports Kd values of
+**9.923–10.185 µM** or **17.496–18.287 µM** at 95% confidence. A Kd of
+13 µM lies in the gap and exceeds the RSS threshold.
+
+If ``Region error`` is present, report the error and explain that the
+interior support could not be resolved. Keep PyKinGenie's QC verdict
+and reasons unchanged. The same disconnected regions can receive a
+different verdict under stricter interval-width thresholds.
 
 Configure and recheck
 ---------------------

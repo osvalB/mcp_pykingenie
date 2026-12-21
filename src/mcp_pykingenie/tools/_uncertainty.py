@@ -1,6 +1,7 @@
 """Calculate uncertainty explicitly and read saved PyKinGenie evidence separately."""
 
 from copy import copy, deepcopy
+from math import isfinite
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
@@ -12,6 +13,39 @@ def _evidence(fit, method):
     if method == "rss":
         return getattr(fit, "df_fit_ci95_details", None)
     return getattr(fit, "df_fit_loo_details", None)
+
+
+def _format_regions(regions):
+    """Use extra digits when rounding would hide a narrow gap."""
+    pairs = [(float(lo), float(hi)) for lo, hi in regions]
+    if any(not (isfinite(lo) and isfinite(hi) and lo <= hi) for lo, hi in pairs):
+        raise ValueError("Invalid region boundaries")
+    labels = {value: f"{value:.8g}" for pair in pairs for value in pair}
+    if len(set(labels.values())) < len(labels):
+        labels = {value: str(value) for value in labels}
+    return " or ".join(f"[{labels[lo]}, {labels[hi]}]" for lo, hi in pairs)
+
+
+def _rss_region_notes(table, reasons=()):
+    """Explain the saved support separately from the classifier's verdict."""
+    if table is None or ("95% CI regions" not in table and "Region error" not in table):
+        return {}
+    notes = []
+    for row in table.to_dict(orient="records"):
+        parameter = row.get("Parameter", "RSS profile")
+        error = row.get("Region error")
+        regions = row.get("95% CI regions")
+        if isinstance(error, str) and error:
+            if not any(error in reason for reason in reasons):
+                notes.append(f"{parameter} — 95% RSS regions unresolved. {error}")
+        elif isinstance(regions, (tuple, list)) and len(regions) > 1:
+            try:
+                ranges = _format_regions(regions)
+            except (TypeError, ValueError, OverflowError):
+                notes.append(f"{parameter} — 95% RSS regions unresolved. Check the saved boundaries.")
+            else:
+                notes.append(f"{parameter} — 95% RSS regions {ranges}. Values in the gaps are unsupported.")
+    return {"rss_region_notes": notes} if notes else {}
 
 
 def _contributing_methods(qc):
@@ -30,7 +64,7 @@ def uncertainty_message(qc):
     methods = [method.upper() for method in qc.get("methods", [])]
     if methods:
         parts.append(f"The verdict uses {' and '.join(methods)}.")
-    return " ".join([*parts, *qc["reasons"]])
+    return " ".join([*parts, *qc["reasons"], *qc.get("rss_region_notes", [])])
 
 
 def _compact(attempt):
@@ -110,6 +144,7 @@ def posterror(view, kind, detail="summary"):
                 if table is not None:
                     result[label] = table
         result["methods"] = _contributing_methods(result)
+        result.update(_rss_region_notes(_evidence(fit, "rss"), result["reasons"]))
         results[name] = result
     return results
 
@@ -247,6 +282,7 @@ def rss_records(analysis, names, kind):
                     "calculation": attempt or {"status": "recorded_during_fit"},
                     "snapshots": submission.snapshots_for("rss"),
                     "intervals": table if table is not None else [],
+                    **_rss_region_notes(table),
                 }
             )
     return rows

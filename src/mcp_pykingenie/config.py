@@ -52,6 +52,11 @@ def build_server_instructions(data_dir: str) -> str:
         "each method's status and reason from its response, then the combined QC flag "
         "and contributing posterror.methods from get_qc_results. Report units and "
         "limitations alongside estimates.\n"
+        "Before quoting 95% RSS intervals, check endpoint statuses, 95% CI regions "
+        "and Region error in get_rss_results. Report disconnected regions separately "
+        "with units and explain that gaps are unsupported. Report any region error "
+        "and avoid claiming continuous support from the outer limits. Preserve the "
+        "PyKinGenie QC verdict and reasons.\n"
         f"Plots and generated files for this session are saved in: {data_dir}"
     )
 
