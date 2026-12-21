@@ -37,19 +37,25 @@ def invalidate_fits(analysis, experiments, sensors=None):
     return removed
 
 
+def cleared_message(removed):
+    """Name the datasets an agent may need to regenerate after an edit."""
+    return f" Fitting datasets were cleared ({', '.join(removed)})." if removed else ""
+
+
 @contextmanager
 def sensor_edits(analysis, name, inplace):
     """Identify original sensors actually edited by a PyKinGenie preprocessing call."""
     experiment = analysis.experiments[name]
+    removed = []
     if not inplace or not analysis.fittings:
-        yield experiment
+        yield experiment, removed
         return
 
     # PyKinGenie 1.1 replaces individual step arrays, sometimes renaming the
     # sensor too. Keep references only. Skipped sensors retain all their steps.
     before = {sensor: tuple(steps) for sensor, steps in zip(experiment.sensor_names, experiment.ys, strict=True)}
     try:
-        yield experiment
+        yield experiment, removed
     finally:
         after = dict(zip(experiment.sensor_names, experiment.ys, strict=True))
         changed = {
@@ -60,4 +66,4 @@ def sensor_edits(analysis, name, inplace):
             or any(old is not new for old, new in zip(steps, after[sensor], strict=True))
         }
         if changed:
-            invalidate_fits(analysis, {name}, changed)
+            removed.extend(invalidate_fits(analysis, {name}, changed))

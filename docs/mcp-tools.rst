@@ -235,6 +235,13 @@ available. The verdict is ``disabled`` if post-fit QC is off and
 ``not_evaluated`` if it is on but no verdict is available. Generate datasets
 with ``initiate_fitting_datasets`` before calling either tool.
 
+To rebuild specific samples after a sensor edit, pass their exact
+``SampleID`` names in ``datasets`` to ``initiate_fitting_datasets``.
+Use the same filter on ``run_kinetics_fitting`` or ``run_steady_state_fitting``
+to refit only those samples. The structured preparation response lists
+the newly generated samples under ``datasets`` and the other names under
+``retained_datasets``. See :ref:`selective-regeneration`.
+
 The uncertainty verdict combines the available leave-one-out (LOO) and
 profile-RSS checks. Steady-state fitting calculates RSS intervals automatically.
 A new kinetic fit shows ``not_evaluated`` until you run
@@ -310,7 +317,7 @@ Call ``get_qc_results(detail="full")`` to inspect ``submission.settings`` and
 of all three QC stages at submission time, including model-specific RSS
 limits. Disabled stages have null settings. Later changes to thresholds
 leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
-see how the verdict changed. Regenerating datasets clears the saved records.
+see how the verdict changed. Regenerating a dataset clears its saved records.
 
 For ``two_to_one_heterogeneous_ligand`` kinetics, omit ``Kd1_values`` or
 ``Kd2_values`` (or pass ``null``) to let PyKinGenie initialize that grid.

@@ -44,11 +44,17 @@ def select_datasets(analysis, datasets):
     return list(dict.fromkeys(datasets))
 
 
-def prefit(analysis, names, model, fit_sigma, detail="summary"):
-    """Preview eligibility under current settings, independently of archived fits."""
+def _selected_view(analysis, names):
+    """Share only the selected fitters, keeping batch-level updates local."""
     view = copy(analysis)
     view.fittings = {name: analysis.fittings[name] for name in names}
     view.fittings_names = names
+    return view
+
+
+def prefit(analysis, names, model, fit_sigma, detail="summary"):
+    """Preview eligibility under current settings, independently of archived fits."""
+    view = _selected_view(analysis, names)
     try:
         checks = view.classify_fittings(steady_state_model=model, fit_sigma=fit_sigma)
     except ValueError as exc:
@@ -142,10 +148,29 @@ def _dataset_warnings(names, caught):
     return reasons
 
 
-def submit(analysis, kind, force, **options):
-    """Record the actual batch outcome, independently of post-fit quality."""
+def submit(analysis, kind, force, datasets=None, **options):
+    """Limit refitting and replacement of saved results to the requested batch."""
     if not analysis.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
+    if datasets is None:
+        return _submit_batch(analysis, kind, force, options)
+    names = select_datasets(analysis, datasets)
+    if not names:
+        raise ToolError("No datasets selected. Specify at least one dataset or omit datasets to fit all.")
+    view = _selected_view(analysis, names)
+    reports = _submit_batch(view, kind, force, options)
+    # PyKinGenie resets its batch verdicts on each submission. A skipped or
+    # failed fit must also clear the previous verdict for that name alone.
+    for name in names:
+        analysis.postfit_qc_results.pop(name, None)
+    analysis.postfit_qc_results.update(view.postfit_qc_results)
+    if hasattr(analysis, "fit_params_kinetics_all"):
+        analysis.get_fitting_results()
+    return reports
+
+
+def _submit_batch(analysis, kind, force, options):
+    """Record the actual batch outcome, independently of post-fit quality."""
     qc_config = {stage: stage_settings(analysis, stage) for stage in ("prefit", "postfit", "posterror")}
     settings = _fit_settings(options)
     steady = kind == "steady_state"

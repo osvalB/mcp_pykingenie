@@ -129,6 +129,36 @@ to future submissions. It leaves the curves that produced an existing
 fit unchanged. Compare ``submission.postfit`` to ``postfit`` to see how the
 original verdict differs from the evaluation under current settings.
 
+.. _selective-regeneration:
+
+Rebuild selected datasets
+-------------------------
+
+When an edit clears datasets, the tool lists their names. A joint fit is
+cleared if any of its source sensors changes. You can still read the fits,
+uncertainty estimates and QC history for unaffected datasets.
+
+For example, if only sample A needs to be rebuilt, use the following
+arguments for ``initiate_fitting_datasets`` and then for
+``run_kinetics_fitting`` or ``run_steady_state_fitting``.
+
+.. code-block:: json
+
+   {"datasets": ["A"], "structured": true}
+
+Preparation matches exact ``SampleID`` values in the current sample table.
+If you customized that table, supply the updated ``sample_info`` during
+preparation, including all experiments in the sample and any omitted
+injections with ``Select=false``. Reapply any custom ``trim_time``.
+Each requested sample needs a selected positive dose. An empty list or a
+missing sample rejects the request before any dataset is replaced.
+
+Check the preview for A. The other datasets appear in
+``retained_datasets`` and keep both fit families. Pass ``datasets=["A"]``
+to any subsequent uncertainty calculations as well. Omitting ``datasets``
+during preparation replaces the entire selection. Omitting it when fitting
+or calculating uncertainty runs the tool on all prepared datasets.
+
 Client compatibility
 --------------------
 
@@ -143,7 +173,6 @@ PyKinGenie trace, cycle, injected concentration and fitting identifiers.
 Kinetic and steady-state fits have separate saved results. Plots, exports
 and parameter queries use the latest validated result for the requested
 family. If a later submission is blocked or fails, older successful
-predictions are absent from that batch. Regenerating the selection replaces
-its fits. After editing sensor traces, regenerate the datasets before fitting
-again. PyKinGenie also rejects in-place self-subtraction and averaging
+predictions are absent from that batch. Regenerating a sample replaces its
+fits. PyKinGenie also rejects in-place self-subtraction and averaging
 sensors with incompatible sample or dose metadata.

@@ -79,6 +79,15 @@ def test_leading_reference_does_not_create_a_restart(injections):
     assert injections[0]["Select"] is True
 
 
+def test_selective_regeneration_preserves_excluded_injection_history(injections):
+    kg.initiate_fitting_datasets(injections)
+    injections[0]["Select"] = False
+    kg.initiate_fitting_datasets(injections, datasets=["AE.A244"])
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert fit.initial_state_traces == (0,)
+    assert len(fit.assoc_lst) == len(injections) - 1
+
+
 def test_excluded_injection_can_lack_association_readings(injections):
     kg.load_octet_example()
     for row in injections:
