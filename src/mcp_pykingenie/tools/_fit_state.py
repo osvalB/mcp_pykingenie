@@ -43,6 +43,16 @@ def verdict(config, result):
     return result or {"flag": "not_evaluated", "reasons": []}
 
 
+def publish_preparation(analysis, staged):
+    """Publish the fit registry and derived results together on the shared analyzer."""
+    analysis.fittings = staged.fittings
+    analysis.fittings_names = staged.fittings_names
+    analysis.postfit_qc_results.clear()
+    analysis.postfit_qc_results.update(staged.postfit_qc_results)
+    if hasattr(staged, "fit_params_kinetics_all"):
+        analysis.fit_params_kinetics_all = staged.fit_params_kinetics_all
+
+
 def record_submission(analysis, kind, qc_config):
     """Index current results and share one QC snapshot across the batch."""
     field = "fit_params_ss" if kind == "steady_state" else "fit_params_kinetics"

@@ -5,6 +5,7 @@ import json
 import math
 import warnings
 from collections import Counter
+from copy import copy
 from decimal import Decimal
 
 import pandas as pd
@@ -13,7 +14,7 @@ import numpy as np
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 from ._fit_sources import cleared_message, invalidate_fits, record_sources, sensor_edits
 
-from ._fit_state import family_view
+from ._fit_state import family_view, publish_preparation
 from ._kd_grids import KdGrid, validate_grids
 from . import _qc, _uncertainty
 from datetime import datetime
@@ -1378,6 +1379,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     """
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
+    Set structured=True for pre-fit eligibility under steady_state_model and fit_sigma.
+    If the preview raises an exception, all existing fits and results are preserved.
+    A blocked or disabled verdict still completes preparation.
     A template for the JSON representation can be generated using the
     ``obtain_sample_info_table`` tool. The user can edit the JSON string to select
     only the data they want to fit, change analyte concentrations, change sample
@@ -1449,13 +1453,14 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
-    # Native append replaces each generated sample, retaining other fitters,
-    # their QC results and the analyzer's combined parameter table.
+    # PyKinGenie assigns a fresh registry, QC mapping and combined results
+    # table on generation. Share the measurements until the preview succeeds.
+    staged = copy(PY_KINETICS)
     table = pd.DataFrame(rows)
-    PY_KINETICS.generate_fittings(table, trim_time=trim_time, append=datasets is not None)
-    record_sources(PY_KINETICS, table)
+    staged.generate_fittings(table, trim_time=trim_time, append=datasets is not None)
+    record_sources(staged, table)
 
-    fitting_names = PY_KINETICS.fittings_names if datasets is None else list(dict.fromkeys(datasets))
+    fitting_names = staged.fittings_names if datasets is None else list(dict.fromkeys(datasets))
 
     # The preview covers only the new fitters.
     message = "Fitting datasets generated with the following names:\n"
@@ -1468,17 +1473,17 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
 
     if datasets is not None:
         generated = set(fitting_names)
-        retained = [name for name in PY_KINETICS.fittings_names if name not in generated]
+        retained = [name for name in staged.fittings_names if name not in generated]
         if retained:
             message += f"Retained existing datasets: {', '.join(retained)}.\n"
 
     if structured:
-        preview = _qc.prefit(PY_KINETICS, fitting_names, steady_state_model, fit_sigma)
+        preview = _qc.prefit(staged, fitting_names, steady_state_model, fit_sigma)
         result = {"message": message, "datasets": [{"Dataset": name, "prefit": data} for name, data in preview.items()]}
         if datasets is not None:
             result["retained_datasets"] = retained
-        return result
-    return message
+    publish_preparation(PY_KINETICS, staged)
+    return result if structured else message
 
 
 @mcp.tool()
@@ -1799,7 +1804,9 @@ def get_qc_results(
 ) -> list[dict[str, Any]]:
     """Review eligibility and current QC by dataset and family without refitting.
 
-    If classification fails, only that dataset and fit family receive
+    If pre-fit QC fails, that dataset reports "not_evaluated" for both
+    fit types with the reason for each in prefit.reasons.
+    If post-fit classification fails, only that dataset and fit family receive
     postfit.flag="not_evaluated" with the error in postfit.reasons.
     submission.postfit preserves the fitting tool's verdict. The original
     PyKinGenie flag and reasons are in submission.native_postfit, including
@@ -1820,6 +1827,8 @@ def get_qc_results(
     and any reason for skipping it. Missing evidence is not_evaluated.
     No stage starts a fit or estimates uncertainty.
     """
+    if stage in ("all", "prefit") and steady_state_model not in STEADY_STATE_FITTING_MODELS:
+        raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
     return _qc.reports(PY_KINETICS, stage=stage, datasets=datasets, detail=detail,
                        kind=kind, steady_state_model=steady_state_model, fit_sigma=fit_sigma)
 
