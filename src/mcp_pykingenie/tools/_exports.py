@@ -99,12 +99,13 @@ def get_export_availability() -> dict[str, bool]:
     dict
         ``datasets``, ``kinetic-curves`` and ``steady-state-curves`` flags.
     """
-    fittings = [kg.PY_KINETICS.fittings[name] for name in kg.PY_KINETICS.fittings_names]
+    kinetics = kg.family_view(kg.PY_KINETICS, "kinetics")
+    steady = kg.family_view(kg.PY_KINETICS, "steady_state")
     return {
-        "datasets": bool(fittings),
-        "kinetic-curves": any(_has_values(getattr(fit, field, None)) for fit in fittings
+        "datasets": bool(kg.PY_KINETICS.fittings_names),
+        "kinetic-curves": any(_has_values(getattr(fit, field, None)) for fit in kinetics.fittings.values()
                               for field in ("signal_assoc_fit", "signal_disso_fit")),
-        "steady-state-curves": any(_has_values(getattr(fit, "signal_ss_fit", None)) for fit in fittings),
+        "steady-state-curves": any(_has_values(getattr(fit, "signal_ss_fit", None)) for fit in steady.fittings.values()),
     }
 
 
@@ -133,8 +134,10 @@ def get_export_data(kind: str) -> list[dict[str, Any]]:
 
     rows = []
     try:
-        for dataset in kg.PY_KINETICS.fittings_names:
-            fit = kg.PY_KINETICS.fittings[dataset]
+        view = kg.PY_KINETICS
+        if kind != "datasets":
+            view = kg.family_view(view, "steady_state" if kind == "steady-state-curves" else "kinetics")
+        for dataset, fit in view.fittings.items():
             if kind == "steady-state-curves":
                 rows.extend(_steady_state_records(dataset, fit))
             else:

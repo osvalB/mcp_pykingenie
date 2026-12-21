@@ -180,6 +180,9 @@ def test_initiate_fitting_datasets_rejects_negative_trim_time():
 @pytest.mark.asyncio
 async def test_bivalent_analyte_model_runs_on_octet_example():
     tools.load_octet_example()
+    tools.align_association()
+    tools.align_dissociation()
+    tools.subtract_reference(reference_sensor="H1")
     df = pd.DataFrame(tools.obtain_sample_info_table())
     df["Select"] = [True] * 4 + [False] * (len(df) - 4)
     tools.initiate_fitting_datasets(df.to_dict(orient="records"))

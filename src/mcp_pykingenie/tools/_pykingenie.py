@@ -9,8 +9,7 @@ import numpy as np
 
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
 
-from contextlib import contextmanager
-from copy import deepcopy
+from ._fit_state import family_view, record_submission
 from datetime import datetime
 from typing import Any
 
@@ -32,15 +31,6 @@ KINETIC_FITTING_MODEL_REGIONS = {
     "two_to_one": {"association_dissociation"},
     "two_to_one_heterogeneous_ligand": {"association_dissociation"},
     "bivalent_analyte": {"association_dissociation"},
-}
-
-# Every PyKinGenie fit clears all results of a fitting object, so the results
-# of the other fit type are saved and restored around each fit.
-FIT_RESULT_FIELDS = {
-    "kinetics": ("fit_params_kinetics", "fit_params_kinetics_error",
-                 "fit_params_kinetics_correlation",
-                 "signal_assoc_fit", "signal_disso_fit", "k_obs"),
-    "steady_state": ("fit_params_ss", "fit_params_ss_correlation", "signal_ss_fit"),
 }
 
 CORRELATION_KINDS = {"kinetics", "steady_state"}
@@ -71,32 +61,6 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     if 0 <= index < len(PY_KINETICS.experiment_names):
         return PY_KINETICS.experiment_names[index]
     return None
-
-
-@contextmanager
-def keep_fit_results(family: str):
-    """
-    Restore one fit type's results after running a fit of the other type.
-
-    Parameters
-    ----------
-    family : str
-        Results to keep, ``'kinetics'`` or ``'steady_state'``.
-    """
-    fields = FIT_RESULT_FIELDS[family]
-    snapshots = [
-        (name, fitting, {field: deepcopy(getattr(fitting, field)) for field in fields
-                         if getattr(fitting, field, None) is not None})
-        for name, fitting in PY_KINETICS.fittings.items()
-    ]
-    try:
-        yield
-    finally:
-        for name, fitting, values in snapshots:
-            # Skip fitting objects replaced while the fit was running.
-            if PY_KINETICS.fittings.get(name) is fitting:
-                for field, value in values.items():
-                    setattr(fitting, field, value)
 
 
 def select_sample_rows(sample_info: list[Any]) -> list[dict[str, Any]]:
@@ -791,6 +755,7 @@ def align_association(experiment_id: str = '1',
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     PY_KINETICS.experiments[experiment_name].align_association(sensor_names, in_place, new_names)
+    PY_KINETICS.init_fittings()
 
     # Print the message with the experiment and sensor names
     return f"Association phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -848,6 +813,7 @@ def subtract_reference(experiment_id: str = '1', list_of_sensor_names: list[str]
         list_of_sensor_names = [s for s in sensor_names if s != reference_sensor]
 
     PY_KINETICS.experiments[experiment_name].subtraction(list_of_sensor_names, reference_sensor, inplace)
+    PY_KINETICS.init_fittings()
 
     # Obtain the new names of the sensors after subtraction
     new_sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
@@ -895,7 +861,11 @@ def average_sensors(
     if not list_of_sensor_names:
         list_of_sensor_names = [s for s in sensor_names ]
 
-    PY_KINETICS.experiments[experiment_name].average(list_of_sensor_names, sensor_output_name)
+    try:
+        PY_KINETICS.experiments[experiment_name].average(list_of_sensor_names, sensor_output_name)
+    except (ValueError, RuntimeError) as exc:
+        raise ToolError(str(exc)) from exc
+    PY_KINETICS.init_fittings()
 
     return (
         f"Successfully averaged {len(list_of_sensor_names)} sensors "
@@ -970,7 +940,12 @@ def delete_sensors(
         experiment.ys.pop(i)
 
     # Update sensor names once
-    experiment.sensor_names = [s for i,s in enumerate(sensor_names) if i not in indexes]
+    experiment.sensor_names = [s for i, s in enumerate(sensor_names) if i not in indexes]
+    experiment.create_unique_sensor_names()
+    metadata = experiment.ligand_conc_df
+    if metadata is not None:
+        experiment.ligand_conc_df = metadata[metadata["Sensor"].isin(experiment.sensor_names)].copy()
+    PY_KINETICS.init_fittings()
 
     return (
         f"Successfully deleted {len(indexes)} sensor(s) "
@@ -1018,7 +993,10 @@ def subtract_experiment(experiment_id: str = '1',
     target_experiment = PY_KINETICS.experiments[experiment_name]
     reference_experiment = PY_KINETICS.experiments[reference_experiment_name]
 
-    # Find experiment compatibility 
+    if target_experiment is reference_experiment and inplace:
+        raise ToolError("Cannot subtract an experiment from itself in place.")
+
+    # Find experiment compatibility
     compatible, compatibility_type = target_experiment.find_experiments_compatibility(reference_experiment)
 
     if not compatible:
@@ -1029,6 +1007,7 @@ def subtract_experiment(experiment_id: str = '1',
     only_interaction = compatibility_type == "interaction"
 
     target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction = only_interaction)
+    PY_KINETICS.init_fittings()
 
     return (
         f"Experiment '{reference_experiment_name}' subtracted from experiment "
@@ -1076,6 +1055,7 @@ def subtract_sensor_columns(experiment_id: str = '1',
         sensors_column_two,
         inplace=inplace,
     )
+    PY_KINETICS.init_fittings()
 
     return (
         f"Sensor column {sensors_column_two} subtracted from column "
@@ -1133,6 +1113,7 @@ def inter_step_correction(experiment_id: str = '1',
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     PY_KINETICS.experiments[experiment_name].assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
+    PY_KINETICS.init_fittings()
 
     # Print the message with the experiment and sensor names
     return f"Inter-step correction (shift association) done for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -1183,6 +1164,7 @@ def align_dissociation(experiment_id: str = '1',
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     PY_KINETICS.experiments[experiment_name].align_dissociation(sensor_names, in_place, new_names, npoints)
+    PY_KINETICS.init_fittings()
 
     # Print the message with the experiment and sensor names
     return f"Dissociation phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -1270,9 +1252,7 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
-    # Clear all the current fittings in PY_KINETICS
-    PY_KINETICS.init_fittings()
-
+    # PyKinGenie replaces the selection atomically after validating it.
     PY_KINETICS.generate_fittings(pd.DataFrame(selected), trim_time=trim_time)
 
     # Find the names of the generated fittings
@@ -1317,11 +1297,11 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
             f"Valid models: {valid_models}."
         )
 
-    with keep_fit_results("kinetics"):
-        PY_KINETICS.submit_steady_state_fitting(
-            fitting_model=steady_state_model,
-            fit_sigma=fit_sigma,
-        )
+    PY_KINETICS.submit_steady_state_fitting(
+        fitting_model=steady_state_model,
+        fit_sigma=fit_sigma,
+    )
+    record_submission(PY_KINETICS, "steady_state")
 
     message = f"Steady-state fitting submitted with model: {steady_state_model}"
     if steady_state_model == "two_to_one":
@@ -1403,24 +1383,17 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
             f"'{fitting_region}'. Valid regions: {valid_regions_message}."
         )
 
-    steady_state_model = "two_to_one" if fitting_model == "two_to_one" else "one_to_one"
-    with keep_fit_results("steady_state"):
-        # The steady-state fit provides the starting values of the kinetic fit.
-        PY_KINETICS.submit_steady_state_fitting(
-            fitting_model=steady_state_model,
-            fit_sigma=fit_sigma,
-        )
-
-        PY_KINETICS.submit_kinetics_fitting(
-            fitting_model=fitting_model,
-            fitting_region=fitting_region,
-            shared_smax=linked_smax,
-            fit_sigma=fit_sigma,
-            Kd1_values=Kd1_values,
-            Kd2_values=Kd2_values,
-            fit_signal_ratio=fit_signal_ratio,
-            compute_k_obs=compute_k_obs,
-        )
+    PY_KINETICS.submit_kinetics_fitting(
+        fitting_model=fitting_model,
+        fitting_region=fitting_region,
+        shared_smax=linked_smax,
+        fit_sigma=fit_sigma,
+        Kd1_values=Kd1_values,
+        Kd2_values=Kd2_values,
+        fit_signal_ratio=fit_signal_ratio,
+        compute_k_obs=compute_k_obs,
+    )
+    record_submission(PY_KINETICS, "kinetics")
 
     # create output message, sigma only for two_to_one model, Kd1 and Kd2 only for two_to_one_heterogeneous_ligand model
 
@@ -1446,7 +1419,8 @@ async def calc_leave_one_out_errors() -> str:
     get_leave_one_out_results
     """
 
-    ok_fits, bad_fits = PY_KINETICS.calculate_leave_one_out_errors()
+    view = family_view(PY_KINETICS, "kinetics", fitted_only=True, activate=True)
+    ok_fits, bad_fits = view.calculate_leave_one_out_errors()
 
     # PyKinGenie returns the fitter objects; report their dataset names.
     def names(fits):
@@ -1470,32 +1444,12 @@ def get_leave_one_out_results() -> list[dict[str, Any]]:
     str
         A JSON string representing the fitting results.
     """
-    if not PY_KINETICS.fittings_names:
-        raise RuntimeError(
-            "No fitting datasets are available. Run initiate_fitting_datasets before retrieving kinetic results."
-        )
-
-    has_kinetic_results = any(
-        getattr(PY_KINETICS.fittings[name], "fit_params_kinetics", None) is not None
-        for name in PY_KINETICS.fittings_names
-    )
-    if not has_kinetic_results:
-        raise RuntimeError(
-            "No kinetic fitting results are available. Run run_kinetics_fitting before retrieving results."
-        )
-
-    dfs = []
-
-    for name in PY_KINETICS.fittings_names:
-        loo_df = PY_KINETICS.fittings[name].df_fit_loo
-        if loo_df is not None:
-            df = loo_df.copy()
-            df['Name'] = name
-            dfs.append(df)
-
-    df = pd.concat(dfs, ignore_index=True)
-
-    return df.to_dict(orient="records")
+    results = []
+    for name, fit in family_view(PY_KINETICS, "kinetics", fitted_only=True).fittings.items():
+        table = getattr(fit, "df_fit_loo", None)
+        if table is not None:
+            results.extend(json.loads(table.assign(Name=name).to_json(orient="records")))
+    return results
 
 @mcp.tool()
 def get_kinetics_fitting_results() -> list[dict[str, Any]]:
@@ -1516,18 +1470,13 @@ def get_kinetics_fitting_results() -> list[dict[str, Any]]:
             "No fitting datasets are available. Run initiate_fitting_datasets before retrieving kinetic results."
         )
 
-    has_kinetic_results = any(
-        getattr(PY_KINETICS.fittings[name], "fit_params_kinetics", None) is not None
-        for name in PY_KINETICS.fittings_names
-    )
-    if not has_kinetic_results:
+    view = family_view(PY_KINETICS, "kinetics", fitted_only=True)
+    if not view.fittings:
         raise RuntimeError(
             "No kinetic fitting results are available. Run run_kinetics_fitting before retrieving results."
         )
 
-    PY_KINETICS.get_fitting_results()
-    df = PY_KINETICS.fit_params_kinetics_all
-    return df.to_dict(orient="records")
+    return json.loads(view.get_fitting_results().to_json(orient="records", double_precision=15))
 
 
 @mcp.tool()
@@ -1546,10 +1495,13 @@ def get_fitting_parameters() -> list[dict[str, Any]]:
         Fitted parameter records, or an empty list before any fit.
     """
     rows = []
+    views = (
+        ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
+        ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),
+    )
     for dataset in PY_KINETICS.fittings_names:
-        fitting = PY_KINETICS.fittings[dataset]
-        for fit_type, attribute in (("Kinetics", "fit_params_kinetics"), ("Steady-state", "fit_params_ss")):
-            table = getattr(fitting, attribute, None)
+        for fit_type, attribute, view in views:
+            table = getattr(view.fittings.get(dataset), attribute, None)
             if table is None:
                 continue
             # The JSON round trip converts NaN to null and NumPy values to Python.
@@ -1591,7 +1543,7 @@ def get_correlation_matrices(kind: str = "kinetics") -> dict[str, dict[str, Any]
             "No fitting datasets are available. Run initiate_fitting_datasets before retrieving correlation matrices."
         )
 
-    matrices = PY_KINETICS.get_correlation_matrices(kind=kind)
+    matrices = family_view(PY_KINETICS, kind, fitted_only=True).get_correlation_matrices(kind=kind)
     if not matrices:
         fit_tool = "run_kinetics_fitting" if kind == "kinetics" else "run_steady_state_fitting"
         raise RuntimeError(
@@ -1635,19 +1587,16 @@ def create_export_df(export_type: str = 'raw') -> list[dict[str, Any]]:
             "No fitting datasets are available. Run initiate_fitting_datasets before exporting traces."
         )
 
-    if export_type in {"fit", "fitted"}:
-        has_fitted_traces = any(
-            getattr(PY_KINETICS.fittings[name], "signal_assoc_fit", None) is not None
-            for name in PY_KINETICS.fittings_names
-        )
-        if not has_fitted_traces:
+    view = PY_KINETICS
+    if export_type != "raw":
+        view = family_view(PY_KINETICS, "kinetics", fitted_only=True)
+        if not view.fittings:
             raise RuntimeError(
                 "No fitted kinetic traces are available. Run run_kinetics_fitting before exporting fitted traces."
             )
 
-    pykingenie_export_type = "fit" if export_type == "fitted" else export_type
-    df = PY_KINETICS.create_export_df(type=pykingenie_export_type)
-    return df.to_dict(orient="records")
+    df = view.create_export_df(type=export_type)
+    return json.loads(df.to_json(orient="records", double_precision=15))
 
 
 @mcp.tool()
