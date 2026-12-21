@@ -43,11 +43,17 @@ def select_datasets(analysis, datasets):
     return list(dict.fromkeys(datasets))
 
 
-def prefit(analysis, names, model, fit_sigma, detail="summary"):
-    """Preview eligibility under current settings, independently of archived fits."""
+def _selected_view(analysis, names):
+    """Share only the selected fitters, keeping batch-level updates local."""
     view = copy(analysis)
     view.fittings = {name: analysis.fittings[name] for name in names}
     view.fittings_names = names
+    return view
+
+
+def prefit(analysis, names, model, fit_sigma, detail="summary"):
+    """Preview eligibility under current settings, independently of archived fits."""
+    view = _selected_view(analysis, names)
     try:
         checks = view.classify_fittings(steady_state_model=model, fit_sigma=fit_sigma)
     except ValueError as exc:
@@ -235,22 +241,38 @@ def response(message, reports, structured):
     return {"message": message, "datasets": json_value(reports)} if structured else message
 
 
+def _postfit_check(name, label, check, **options):
+    """Keep errors local to one dataset and one requested assessment."""
+    try:
+        return check(**options).get(name)
+    except Exception as exc:  # noqa: BLE001 - a PyKinGenie diagnostic can fail independently
+        reason = f"{label} could not be evaluated ({str(exc) or type(exc).__name__})."
+        return {"flag": "not_evaluated", "reasons": [reason]}
+
+
 def _postfit(view, kind, detail):
+    """Read each validated fit independently, without changing its submission verdict."""
     if not view.postfit_qc or not view.fittings:
         return {}
     kinetic = kind == "kinetics"
-    checks = view.classify_kinetics_fits() if kinetic else view.classify_steady_state_fits()
-    diagnostics = {}
-    if detail in ("parameters", "full"):
-        diagnostics["bounds"] = view.check_parameter_bounds(kind=kind)
-    if detail in ("curves", "full"):
-        diagnostics["nrmse"] = view.check_kinetics_fit_rmse() if kinetic else view.check_steady_state_fit_rmse()
-        if kinetic:
-            diagnostics["dissociation"] = view.check_dissociation_fraction()
-    for name, check in checks.items():
-        for label, data in diagnostics.items():
-            if name in data:
-                check[label] = data[name]
+    checks = {}
+    for name in view.fittings:
+        single = _selected_view(view, [name])
+        classify = single.classify_kinetics_fits if kinetic else single.classify_steady_state_fits
+        result = _postfit_check(name, "Post-fit QC", classify)
+        if not result:
+            continue
+        diagnostics = {}
+        if detail in ("parameters", "full"):
+            diagnostics["bounds"] = _postfit_check(name, "Parameter bounds", single.check_parameter_bounds, kind=kind)
+        if detail in ("curves", "full"):
+            rmse = single.check_kinetics_fit_rmse if kinetic else single.check_steady_state_fit_rmse
+            diagnostics["nrmse"] = _postfit_check(name, "nRMSE", rmse)
+            if kinetic:
+                diagnostics["dissociation"] = _postfit_check(
+                    name, "Dissociation fraction", single.check_dissociation_fraction
+                )
+        checks[name] = {**result, **{key: value for key, value in diagnostics.items() if value is not None}}
     return checks
 
 

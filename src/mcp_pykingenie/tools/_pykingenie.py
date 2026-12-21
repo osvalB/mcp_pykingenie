@@ -1600,6 +1600,9 @@ def get_qc_results(
 ) -> list[dict[str, Any]]:
     """Review eligibility and current QC by dataset and family without refitting.
 
+    If classification fails, only that dataset and fit family receive
+    postfit.flag="not_evaluated" with the error in postfit.reasons.
+    A failed optional diagnostic reports its own flag and reasons.
     The submission records selected_curves and fitted_curves counts, one-based
     excluded_curves and the reason for each omission in exclusion_details.
     Read submission.settings for the original fit options. With detail="full"
@@ -1617,6 +1620,8 @@ def get_qc_results(
 def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     """
     Return the kinetic and steady-state fitted parameters as JSON records.
+    With include_qc=True, a post-fit classification error is reported under
+    QC.postfit_reasons for the affected dataset and fit family.
 
     Each record is one row of a dataset's ``fit_params_kinetics`` or
     ``fit_params_ss`` table, labeled with ``Fit type`` (``'Kinetics'`` or
@@ -1632,7 +1637,11 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     qc = {}
     if include_qc:
         for row in _qc.reports(PY_KINETICS, stage="postfit"):
-            qc[row["Dataset"], row["kind"]] = {"postfit": row["postfit"]["flag"]}
+            postfit = row["postfit"]
+            flags = {"postfit": postfit["flag"]}
+            if postfit["flag"] == "not_evaluated" and postfit["reasons"]:
+                flags["postfit_reasons"] = postfit["reasons"]
+            qc[row["Dataset"], row["kind"]] = flags
     views = (
         ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
         ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),

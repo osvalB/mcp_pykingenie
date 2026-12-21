@@ -223,6 +223,14 @@ The pre-fit preview lists proposed steady-state exclusions. A forced fit
 can override that recommendation. PyKinGenie's post-fit verdict is reported
 separately and can be ``pass`` even when a trace was omitted.
 
+If reclassification fails for one dataset and fit family, ``get_qc_results``
+returns ``postfit.flag = "not_evaluated"`` and explains why in
+``postfit.reasons``. The other fits remain available. The original
+``submission.postfit`` stays unchanged. With ``include_qc=true``,
+``get_fitting_parameters`` includes the same reason in ``QC.postfit_reasons``.
+If only a detailed diagnostic fails, check its own ``flag`` and ``reasons``,
+for example ``postfit.bounds.reasons``. The overall verdict still applies.
+
 The structured response includes the applicable fit options in ``settings``.
 For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
 ``compute_k_obs`` and ``trim_time`` in seconds. A dissociation-only fit
