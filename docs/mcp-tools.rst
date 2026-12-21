@@ -226,10 +226,17 @@ The pre-fit preview lists proposed steady-state exclusions. A forced fit
 can override that recommendation. PyKinGenie's post-fit verdict is reported
 separately and can be ``pass`` even when a trace was omitted.
 
-If reclassification fails for one dataset and fit family, ``get_qc_results``
-returns ``postfit.flag = "not_evaluated"`` and explains why in
-``postfit.reasons``. The other fits remain available. The original
-``submission.postfit`` stays unchanged. With ``include_qc=true``,
+If a classifier raises an exception or lacks fit bounds, the fitting tool
+and ``get_qc_results`` report ``postfit.flag = "not_evaluated"`` with the
+reason in ``postfit.reasons``. The fit parameters and other datasets remain
+available. A genuine warning about fit quality still appears as ``warn``.
+
+In ``get_qc_results``, ``submission.postfit`` preserves what the fitting
+tool reported. ``submission.native_postfit`` preserves PyKinGenie's original
+flag and reasons, including the ``warn`` it issues when unable to evaluate
+QC. This field is null when PyKinGenie recorded no verdict. Later checks
+can change ``postfit`` while both saved values stay unchanged.
+With ``include_qc=true``,
 ``get_fitting_parameters`` includes the same reason in ``QC.postfit_reasons``.
 If only a detailed diagnostic fails, check its own ``flag`` and ``reasons``,
 for example ``postfit.bounds.reasons``. The overall verdict still applies.

@@ -1606,6 +1606,9 @@ def get_qc_results(
 
     If classification fails, only that dataset and fit family receive
     postfit.flag="not_evaluated" with the error in postfit.reasons.
+    submission.postfit preserves the fitting tool's verdict. The original
+    PyKinGenie flag and reasons are in submission.native_postfit, including
+    warnings about unavailable QC. This field is null if no verdict was recorded.
     A failed optional diagnostic reports its own flag and reasons.
     The submission records selected_curves and fitted_curves counts, one-based
     excluded_curves and the reason for each omission in exclusion_details.

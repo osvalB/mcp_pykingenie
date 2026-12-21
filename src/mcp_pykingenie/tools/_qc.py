@@ -198,6 +198,12 @@ def submit(analysis, kind, force, **options):
         selected = len(fit.lig_conc_lst)
         region = "steady_state" if steady else options["fitting_region"]
         omissions = list(_curve_exclusions(fit, region)) if current.key else []
+        current.native_postfit = json_value(analysis.postfit_qc_results.get(name))
+        postfit = (
+            _postfit_verdict(current.native_postfit, kind)
+            if current.key and analysis.postfit_qc
+            else verdict(analysis.postfit_qc, None)
+        )
         current.report = json_value(
             {
                 "model": options["fitting_model"],
@@ -210,7 +216,7 @@ def submit(analysis, kind, force, **options):
                 "fitted_curves": selected - len(omissions) if current.key else None,
                 "excluded_curves": [trace for trace, _ in omissions],
                 "exclusion_details": [{"trace": trace, "reason": reason} for trace, reason in omissions],
-                "postfit": verdict(analysis.postfit_qc, analysis.postfit_qc_results.get(name)),
+                "postfit": postfit,
             }
         )
         reports.append({"Dataset": name, "kind": kind, **current.report})
@@ -241,13 +247,32 @@ def response(message, reports, structured):
     return {"message": message, "datasets": json_value(reports)} if structured else message
 
 
+def _unavailable(label, reason):
+    return {"flag": "not_evaluated", "reasons": [f"{label} could not be evaluated ({reason})."]}
+
+
+def _postfit_verdict(result, kind):
+    """Translate only PyKinGenie 1.1's two fallback warnings for a converged fit."""
+    # The classifier omits fits without bounds. During submission PyKinGenie
+    # converts that omission and classifier exceptions into single-reason
+    # warnings. Use the recorded result without retrying a transient failure.
+    model = "kinetic" if kind == "kinetics" else "steady-state"
+    missing_bounds = f"post-fit QC could not be evaluated without {model} bounds"
+    if not result or result == {"flag": "warn", "reasons": [missing_bounds]}:
+        return _unavailable("Post-fit QC", f"missing {model} bounds")
+    reasons = result.get("reasons", [])
+    prefix = "post-fit QC could not be evaluated: "
+    if result["flag"] == "warn" and len(reasons) == 1 and reasons[0].startswith(prefix):
+        return _unavailable("Post-fit QC", reasons[0].removeprefix(prefix) or "no error message supplied")
+    return result
+
+
 def _postfit_check(name, label, check, **options):
     """Keep errors local to one dataset and one requested assessment."""
     try:
         return check(**options).get(name)
     except Exception as exc:  # noqa: BLE001 - a PyKinGenie diagnostic can fail independently
-        reason = f"{label} could not be evaluated ({str(exc) or type(exc).__name__})."
-        return {"flag": "not_evaluated", "reasons": [reason]}
+        return _unavailable(label, str(exc) or type(exc).__name__)
 
 
 def _postfit(view, kind, detail):
@@ -259,9 +284,7 @@ def _postfit(view, kind, detail):
     for name in view.fittings:
         single = _selected_view(view, [name])
         classify = single.classify_kinetics_fits if kinetic else single.classify_steady_state_fits
-        result = _postfit_check(name, "Post-fit QC", classify)
-        if not result:
-            continue
+        result = _postfit_verdict(_postfit_check(name, "Post-fit QC", classify), kind)
         diagnostics = {}
         if detail in ("parameters", "full"):
             diagnostics["bounds"] = _postfit_check(name, "Parameter bounds", single.check_parameter_bounds, kind=kind)
@@ -310,6 +333,7 @@ def reports(
             if show_post:
                 row["postfit"] = verdict(analysis.postfit_qc, checks.get(name))
                 if original:
+                    original = {**original, "native_postfit": submission.native_postfit}
                     row["submission"] = (
                         {**original, "qc_config": submission.qc_config}
                         if detail == "full"

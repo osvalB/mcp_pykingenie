@@ -12,6 +12,7 @@ class Submission:
 
     key: str | None
     qc_config: dict
+    native_postfit: dict | None = None
     report: dict = field(default_factory=dict)
 
 
