@@ -207,6 +207,18 @@ available. The verdict is ``disabled`` if post-fit QC is off and
 ``not_evaluated`` if it is on but no verdict is available. Generate datasets
 with ``initiate_fitting_datasets`` before calling either tool.
 
+The uncertainty verdict combines the available leave-one-out (LOO) and
+profile-RSS checks. Steady-state fitting calculates RSS intervals automatically.
+A new kinetic fit shows ``not_evaluated`` until you run
+``calc_leave_one_out_errors`` or ``calc_rss_errors``. If uncertainty QC is off,
+the verdict is ``disabled``.
+
+The fitting and LOO messages show the verdict for each dataset, including
+``pass``, and identify the checks that contributed. A completed LOO calculation
+can still fail QC. If LOO fails to run, a verdict may still be available
+from saved RSS intervals. In structured results, read ``posterror.flag``
+and ``posterror.reasons`` alongside the calculation status.
+
 Set ``structured=true`` on either fitting tool to see how many curves were
 selected (``selected_curves``) and how many contributed measurements
 (``fitted_curves``). Each completed fit lists omitted trace numbers in

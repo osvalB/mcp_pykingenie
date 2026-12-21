@@ -1323,6 +1323,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     concentration-response data independently from kinetic trace fitting.
     Existing kinetic fitting results are kept.
     Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Uncertainty QC uses the automatically calculated RSS intervals.
 
     Parameters
     ----------
@@ -1380,6 +1381,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     results are kept.
 
     Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Uncertainty QC is pending until a separate LOO or RSS calculation runs.
     Review post-fit QC before choosing uncertainty calculations.
     
     Parameters
@@ -1469,8 +1471,9 @@ async def calc_leave_one_out_errors(
 ) -> str | dict[str, Any]:
     """Refit kinetic curves with one omission at a time for selected datasets.
 
-    Request structured=True for per-dataset outcomes and combined post-error
-    QC. With one fitted curve, use calc_rss_errors instead.
+    Each dataset's message includes the calculation status and combined
+    uncertainty QC for available LOO and RSS results. Request structured=True
+    for individual checks. With one fitted curve, use calc_rss_errors instead.
     """
     selected = _qc.select_datasets(PY_KINETICS, datasets)
     rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
@@ -1483,8 +1486,12 @@ async def calc_leave_one_out_errors(
         f"Successful fits: {names('completed')}. Failed fits: {names('failed')}."
     )
     for row in rows:
-        if row["status"] in ("skipped", "not_applicable"):
-            message += f" {row['Dataset']}: {row['reason']}"
+        message += f"\n{row['Dataset']} — LOO {row['status']}. "
+        message += _uncertainty.uncertainty_message(row["posterror"])
+        if row.get("previous_evidence_retained"):
+            message += " Previous LOO results retained."
+        if row.get("reason"):
+            message += f" {row['reason']}"
     if structured:
         return {"message": message, "datasets": _qc.json_value(rows)}
     return message

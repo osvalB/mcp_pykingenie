@@ -3,8 +3,10 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
+from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
 from mcp_pykingenie.tools import update_qc_config
 from mcp_pykingenie.tools._qc import json_value
@@ -13,6 +15,90 @@ from mcp_pykingenie.tools._qc import json_value
 def uncertainty(kind="kinetics", detail="summary"):
     [row] = kg.get_qc_results(stage="posterror", kind=kind, detail=detail)
     return row["posterror"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["run_steady_state_fitting", "calc_leave_one_out_errors"])
+@pytest.mark.parametrize("flag", ["pass", "warn", "fail", "disabled"])
+async def test_uncertainty_verdict_and_reasons_in_mcp_messages(prepared, tool, flag):
+    if flag == "disabled":
+        update_qc_config("posterror", enabled=False)
+    elif flag != "pass":
+        limit = 1.00001 if flag == "fail" else 100
+        update_qc_config(
+            "posterror", {"loo_cv_warn": 1, "loo_cv_fail": limit, "rss_width_warn": 1, "rss_width_fail": limit}
+        )
+    if tool == "calc_leave_one_out_errors":
+        await kg.run_kinetics_fitting()
+    async with Client(mcp) as client:
+        plain = await client.call_tool(tool, {})
+        structured = await client.call_tool(tool, {"structured": True})
+        assert not plain.is_error and not structured.is_error
+        result = structured.structured_content
+        if "result" in result:
+            result = result["result"]
+        [row] = result["datasets"]
+        assert row["posterror"]["flag"] == flag
+        for message in (plain.content[0].text, result["message"]):
+            assert f"Uncertainty QC = {flag}." in message
+            for reason in row["posterror"]["reasons"]:
+                assert reason in message
+            if tool == "run_steady_state_fitting":
+                assert "Fit converged. Post-fit QC = pass." in message
+            else:
+                assert "wt - imd — LOO completed." in message
+
+
+@pytest.mark.asyncio
+async def test_kinetic_submission_and_skipped_calculations_have_no_uncertainty_yet(prepared):
+    for enabled in (True, False):
+        update_qc_config("posterror", enabled=enabled)
+        flag = "not_evaluated" if enabled else "disabled"
+        [rss] = await kg.calc_rss_errors()
+        loo = await kg.calc_leave_one_out_errors(structured=True)
+        assert rss["status"] == loo["datasets"][0]["status"] == "skipped"
+        assert rss["posterror"]["flag"] == loo["datasets"][0]["posterror"]["flag"] == flag
+        assert f"Uncertainty QC = {flag}." in loo["message"]
+    update_qc_config("posterror", enabled=True)
+    result = await kg.run_kinetics_fitting(structured=True)
+    assert result["datasets"][0]["posterror"]["flag"] == "not_evaluated"
+    assert "Uncertainty QC = not_evaluated." in result["message"]
+    assert not kg.get_rss_results() and not kg.get_leave_one_out_results()
+
+
+@pytest.mark.asyncio
+async def test_failed_loo_shows_the_source_of_the_remaining_verdict(prepared, monkeypatch):
+    fit = prepared.fittings["wt - imd"]
+    prepared.add_fitting(deepcopy(fit), "other")
+    await kg.run_kinetics_fitting()
+    [rss] = await kg.calc_rss_errors(datasets=["wt - imd"])
+
+    def fail():
+        raise RuntimeError("optimizer stopped")
+
+    monkeypatch.setattr(fit, "calc_leave_one_out_errors", fail)
+    message = await kg.calc_leave_one_out_errors()
+    assert f"wt - imd — LOO failed. Uncertainty QC = {rss['posterror']['flag']}." in message
+    assert "The verdict uses RSS." in message
+    assert "optimizer stopped" in message
+    assert "other — LOO completed. Uncertainty QC = pass." in message
+    fit.assoc_lst[0][0] += 1
+    [invalid] = await kg.calc_rss_errors(datasets=["wt - imd"])
+    assert invalid["status"] == "failed" and invalid["posterror"]["flag"] == "not_evaluated"
+
+
+@pytest.mark.asyncio
+async def test_completed_loo_can_fail_qc_under_default_thresholds(prepared):
+    table = kg.obtain_sample_info_table()
+    selected = [table[i] for i in (0, 1, 6)]
+    for row in selected:
+        row["Select"] = True
+    kg.initiate_fitting_datasets(selected)
+    await kg.run_kinetics_fitting(fitting_region="association")
+    text = await kg.calc_leave_one_out_errors()
+    assert "LOO completed. Uncertainty QC = fail." in text
+    assert "LOO CV" in text
+    assert uncertainty()["checks"]["loo_robustness"] == "fail"
 
 
 @pytest.mark.asyncio
@@ -72,13 +158,16 @@ async def test_single_curve_uses_rss_only(prepared, monkeypatch):
     await kg.run_kinetics_fitting()
     fit = next(iter(prepared.fittings.values()))
     monkeypatch.setattr(fit, "calc_leave_one_out_errors", lambda: pytest.fail("LOO unavailable"))
-    [loo] = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
+    result = await kg.calc_leave_one_out_errors(structured=True)
+    [loo] = result["datasets"]
     assert loo["status"] == "not_applicable" and "calc_rss_errors" in loo["reason"]
+    assert "LOO not_applicable. Uncertainty QC = not_evaluated." in result["message"]
     assert not loo["posterror"]["loo_applicable"]
     assert kg.get_leave_one_out_results() == []
     [rss] = await kg.calc_rss_errors()
     assert rss["status"] == "completed"
     assert set(uncertainty()["checks"]) == {"rss_precision"}
+    assert f"Uncertainty QC = {rss['posterror']['flag']}. The verdict uses RSS." in await kg.calc_leave_one_out_errors()
 
 
 @pytest.mark.asyncio

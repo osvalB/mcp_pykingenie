@@ -16,6 +16,13 @@ class Submission:
     calculations: dict = field(default_factory=dict)
 
 
+def verdict(config, result):
+    """Never translate missing evidence into a pass."""
+    if config is False:
+        return {"flag": "disabled", "reasons": []}
+    return result or {"flag": "not_evaluated", "reasons": []}
+
+
 def record_submission(analysis, kind, qc_config):
     """Index current results and share one QC snapshot across the batch."""
     field = "fit_params_ss" if kind == "steady_state" else "fit_params_kinetics"

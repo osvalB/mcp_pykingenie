@@ -11,8 +11,8 @@ import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.observations import observed_mask
 
-from ._fit_state import family_view, record_submission
-from ._uncertainty import posterror
+from ._fit_state import family_view, record_submission, verdict
+from ._uncertainty import posterror, uncertainty_message
 
 KINDS = ("kinetics", "steady_state")
 
@@ -70,13 +70,6 @@ def prefit(analysis, names, model, fit_sigma, detail="summary"):
             record.update({k: v for k, v in data.items() if k != "flags"})
         results[name] = record
     return json_value(results)
-
-
-def verdict(config, result):
-    """Never translate missing evidence into a pass."""
-    if config is False:
-        return {"flag": "disabled", "reasons": []}
-    return result or {"flag": "not_evaluated", "reasons": []}
 
 
 def stage_settings(analysis, stage):
@@ -209,11 +202,13 @@ def submit(analysis, kind, force, **options):
             }
         )
         reports.append({"Dataset": name, "kind": kind, **current.report})
+    # Only steady-state fits compute intervals during submission.
+    evidence = {}
     if steady:
         saved = family_view(analysis, kind, fitted_only=True)
         evidence = posterror(saved, kind)
-        for row in reports:
-            row["posterror"] = json_value(evidence.get(row["Dataset"], verdict(analysis.posterror_qc, None)))
+    for row in reports:
+        row["posterror"] = json_value(evidence.get(row["Dataset"], verdict(analysis.posterror_qc, None)))
     for warning in caught:
         warnings.warn(warning.message, stacklevel=2)
     return reports
@@ -228,7 +223,7 @@ def response(message, reports, structured):
         line = f"{row['Dataset']} — Fit {status}. Post-fit QC = {qc['flag']}"
         if qc["reasons"]:
             line += f" ({', '.join(qc['reasons'])})"
-        line += "."
+        line += ". " + uncertainty_message(row["posterror"])
         if row["force"] or row["fit_status"] != "converged":
             for reason in row["reasons"]:
                 line += f" {reason}"

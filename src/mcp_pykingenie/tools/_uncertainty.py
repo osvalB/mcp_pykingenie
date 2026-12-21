@@ -3,13 +3,27 @@
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
 
-from ._fit_state import family_view
+from ._fit_state import family_view, verdict
 
 
 def _evidence(fit, method):
     if method == "rss":
         return getattr(fit, "df_fit_ci95_details", None)
     return getattr(fit, "df_fit_loo_details", None)
+
+
+def uncertainty_message(qc):
+    """Explain the combined verdict separately from the latest calculation's status."""
+    parts = [f"Uncertainty QC = {qc['flag']}."]
+    checks = qc.get("checks", {})
+    methods = []
+    if any(key.startswith("loo_") for key in checks):
+        methods.append("LOO")
+    if "rss_precision" in checks:
+        methods.append("RSS")
+    if methods:
+        parts.append(f"The verdict uses {' and '.join(methods)}.")
+    return " ".join([*parts, *qc["reasons"]])
 
 
 def posterror(view, kind, detail="summary"):
@@ -84,7 +98,12 @@ def calculate(analysis, names, method):
     """Report every requested dataset, including those without a current kinetic fit."""
     rows = []
     for name in names:
-        row = {"Dataset": name, "kind": "kinetics", "method": method}
+        row = {
+            "Dataset": name,
+            "kind": "kinetics",
+            "method": method,
+            "posterror": verdict(analysis.posterror_qc, None),
+        }
         rows.append(row)
         try:
             view = family_view(analysis, "kinetics", fitted_only=True, activate=True, names=[name])
