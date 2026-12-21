@@ -191,24 +191,35 @@ def _calculate_loo(fit):
 
 
 def _calculate_rss(view, fit):
-    """Profile the original model for just this dataset."""
-    saved = fit.save_fit_result()
+    """Keep the previous profile if this attempt produces no endpoint records."""
+    key = fit.save_fit_result()
+    previous = fit.fit_results[key]
+    # A profiler that returns without writing results must not appear to
+    # have produced the previous attempt's endpoints.
+    fit.df_fit_ci95_details = None
+    fit.fit_params_kinetics_ci95 = None
     try:
         # Omitted overrides tell PyKinGenie to use the saved fit settings.
         view.calculate_asymmetric_error()
         table = _evidence(fit, "rss")
-        if table is None or table.empty:
-            return {"status": "failed", "reason": "No RSS profile endpoints were returned."}
-        if not table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
+        if table is not None and not table.empty:
+            if table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
+                return {"status": "completed"}
             return {"status": "incomplete", "reason": "Inspect endpoint statuses in get_rss_results."}
+        reason = "No RSS profile endpoints were returned."
     except Exception as exc:  # noqa: BLE001 - isolate optimizer failures to this dataset
-        fit.restore_fit_result(saved)
-        return {
-            "status": "failed",
-            "reason": str(exc),
-            "previous_evidence_retained": _evidence(fit, "rss") is not None,
-        }
-    return {"status": "completed"}
+        reason = str(exc) or type(exc).__name__
+
+    # The attempt may have overwritten the archive entry at the same key.
+    # Restore the independent snapshot before calculating QC and saving again.
+    fit.fit_results[key] = previous
+    fit.restore_fit_result(key)
+    retained = _evidence(fit, "rss")
+    return {
+        "status": "failed",
+        "reason": reason,
+        "previous_evidence_retained": retained is not None and not retained.empty,
+    }
 
 
 def calculate(analysis, names, method):
