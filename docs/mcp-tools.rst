@@ -266,8 +266,12 @@ An ``incomplete`` profile has endpoint records. It replaces the previous
 profile, including when a limit could not be resolved. Inspect each
 endpoint's status and reason before reporting limits.
 
-If a leave-one-out retry yields no usable estimates, the latest usable
-results for that kinetic fit still contribute to QC. Call
+If a leave-one-out retry returns without writing new estimates, the server
+records a failed attempt. The latest usable results for that kinetic fit
+still contribute to QC. Even after repeated failures,
+``calculation.retained_snapshot_id`` points to the calculation that produced
+those estimates. A fresh calculation that reproduces the same values
+counts as a new success. Call
 ``get_leave_one_out_results(detail="full")`` to compare the retained
 ``summary`` and ``omissions`` with the latest ``calculation``. Its
 ``previous_evidence_retained`` flag indicates whether earlier results were

@@ -127,12 +127,19 @@ def _calculate_loo(fit):
     previous = fit.fit_results[key]
     retain = bool(_usable_loo(previous.get("df_fit_loo")))
     failure = {"status": "failed", "previous_evidence_retained": retain}
+    # PyKinGenie writes results in place. Clear the two LOO tables and
+    # model-specific outputs (e.g. k_off_loo_mean) only on the active fit.
+    # A successful rerun can legitimately reproduce every previous value.
+    for name in previous:
+        if "loo" in name.split("_"):
+            setattr(fit, name, None)
     try:
         fit.calc_leave_one_out_errors()
     except Exception as exc:  # noqa: BLE001 - the optimizer may abort before producing any rows
-        failure["reason"] = str(exc)
+        failure["reason"] = str(exc) or type(exc).__name__
     else:
-        if _usable_loo(getattr(fit, "df_fit_loo", None)):
+        summary = getattr(fit, "df_fit_loo", None)
+        if _usable_loo(summary):
             return {"status": "completed"}
         failure["reason"] = "No parameter has two usable leave-one-out estimates."
         omissions = _evidence(fit, "loo")
@@ -143,6 +150,9 @@ def _calculate_loo(fit):
                 failure["reason"] = f"{counts['failed']} of {len(omissions)} refits failed. " + failure["reason"]
             if retain:
                 failure["retry_omissions"] = omissions
+        elif summary is None or summary.empty:
+            failure["reason"] = "No leave-one-out estimates or omission records were returned."
+            fit.df_fit_loo = fit.df_fit_loo_details = None
         if not retain:
             # With no usable prior summary the new omissions are the only
             # evidence for coverage and should stay available in the fitter.

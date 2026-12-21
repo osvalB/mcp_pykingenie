@@ -1535,7 +1535,9 @@ async def calc_leave_one_out_errors(
     Each dataset's message includes the calculation status and combined
     uncertainty QC for available LOO and RSS results. Request structured=True
     for individual checks. With one fitted curve, use calc_rss_errors instead.
-    A failed retry retains the previous usable estimates for this kinetic fit.
+    A retry that produces no new usable estimates is marked failed. Previous
+    estimates for this kinetic fit remain available, and retained_snapshot_id
+    identifies the calculation that produced them.
     """
     selected = _qc.select_datasets(PY_KINETICS, datasets)
     rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
