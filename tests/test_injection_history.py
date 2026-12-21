@@ -102,3 +102,6 @@ def test_explicit_cycle_controls_history_across_sensors(injections, same_cycle):
     kg.initiate_fitting_datasets(injections)
     fit = kg.PY_KINETICS.fittings["AE.A244"]
     assert fit.initial_state_traces == ((0,) if same_cycle else ())
+
+    kg.delete_sensors("carterra", [other_sensor])
+    assert kg.PY_KINETICS.fittings_names == ([] if same_cycle else ["AE.A244"])

@@ -94,7 +94,7 @@ Experiment Inspection
    * - ``list_experiment_names``
      - List all loaded experiment names.
    * - ``delete_experiment``
-     - Remove loaded experiments by name or 1-based index, e.g. after a wrong import. Existing fitting datasets are cleared.
+     - Remove loaded experiments by name or 1-based index. Only datasets that use a removed experiment are cleared.
    * - ``list_experiment_properties``
      - Get a property, such as ``sensor_names``, across experiments.
    * - ``list_experiment_attributes``
@@ -104,6 +104,16 @@ Experiment Inspection
 
 Data Processing
 ---------------
+
+Editing or deleting a sensor clears each fitting dataset that uses it, including
+both fit types, uncertainty estimates and QC results. This includes joint fits
+across experiments and sensors linked by explicit single-cycle injection history.
+Replacing an experiment clears fits that used its original sensors. Adding a
+copy or an average preserves the existing fits.
+
+To omit an injection from a single-cycle fit, keep its row in the sample table
+and set ``Select`` to false. This preserves the injection order while excluding
+its measured signals from the fit.
 
 .. list-table::
    :header-rows: 1

@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
+from ._fit_sources import invalidate_fits, record_sources, sensor_edits
 
 from ._fit_state import family_view, record_submission
 from datetime import datetime
@@ -237,6 +238,7 @@ def import_octet_experiment_base(folder: str = '.', exp_name: str = 'Experiment'
     octet.read_sample_plate_info(files)
 
     PY_KINETICS.add_experiment(octet, exp_name)
+    invalidate_fits(PY_KINETICS, {exp_name})
 
     return f"Octet experiment added from {folder}."
 
@@ -321,6 +323,7 @@ def import_kingenie_surface_csv(csv: str, exp_name: str = 'Experiment') -> str:
         exp_name = exp_name + str(len(PY_KINETICS.experiment_names))
 
     PY_KINETICS.add_experiment(exp, exp_name)
+    invalidate_fits(PY_KINETICS, {exp_name})
 
     return f"Experiment added from {csv}."
 
@@ -543,6 +546,7 @@ def import_binding_data(
             formats = ", ".join(sorted({kind for _, kind in pairs}))
             raise ToolError(f"Import failed ({formats}): {exc}") from None
 
+    invalidate_fits(PY_KINETICS, {experiment.name})
     formats = ", ".join(sorted({kind for _, kind in pairs}))
     lines = [
         f"Experiment '{experiment.name}' imported ({formats}) from {len(pairs)} file(s).",
@@ -636,6 +640,7 @@ def import_gator_experiment(folder: str = '.', exp_name: str = 'Experiment') -> 
     gator.read_all_gator_data(files)
 
     PY_KINETICS.add_experiment(gator, exp_name)
+    invalidate_fits(PY_KINETICS, {exp_name})
 
     return f"Gator experiment added from {folder}."
 
@@ -704,9 +709,8 @@ def delete_experiment(experiment_ids: list[str] | str) -> str:
     """
     Remove loaded experiments from the analyzer, e.g. a wrong import.
 
-    All selectors are checked before anything is removed. Fitting datasets are
-    built from the loaded experiments, so if any exist they are cleared too;
-    run ``initiate_fitting_datasets`` again afterwards.
+    All selectors are checked before anything is removed. Only fitting datasets
+    using a deleted experiment are cleared, including fits shared across experiments.
 
     Parameters
     ----------
@@ -734,9 +738,9 @@ def delete_experiment(experiment_ids: list[str] | str) -> str:
     PY_KINETICS.delete_experiment(names)
 
     message = f"Deleted experiment(s): {', '.join(names)}."
-    if PY_KINETICS.fittings_names:
-        PY_KINETICS.init_fittings()
-        message += " Fitting datasets were cleared; run initiate_fitting_datasets again."
+    removed = invalidate_fits(PY_KINETICS, set(names))
+    if removed:
+        message += f" Fitting datasets were cleared ({', '.join(removed)})."
     remaining = PY_KINETICS.experiment_names
     return message + (f" Still loaded: {', '.join(remaining)}." if remaining else " No experiments are loaded.")
 
@@ -784,8 +788,8 @@ def align_association(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    PY_KINETICS.experiments[experiment_name].align_association(sensor_names, in_place, new_names)
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+        experiment.align_association(sensor_names, in_place, new_names)
 
     # Print the message with the experiment and sensor names
     return f"Association phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -842,8 +846,8 @@ def subtract_reference(experiment_id: str = '1', list_of_sensor_names: list[str]
     if not list_of_sensor_names:
         list_of_sensor_names = [s for s in sensor_names if s != reference_sensor]
 
-    PY_KINETICS.experiments[experiment_name].subtraction(list_of_sensor_names, reference_sensor, inplace)
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, inplace) as experiment:
+        experiment.subtraction(list_of_sensor_names, reference_sensor, inplace)
 
     # Obtain the new names of the sensors after subtraction
     new_sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
@@ -895,8 +899,6 @@ def average_sensors(
         PY_KINETICS.experiments[experiment_name].average(list_of_sensor_names, sensor_output_name)
     except (ValueError, RuntimeError) as exc:
         raise ToolError(str(exc)) from exc
-    PY_KINETICS.init_fittings()
-
     return (
         f"Successfully averaged {len(list_of_sensor_names)} sensors "
         f"({', '.join(list_of_sensor_names)}) "
@@ -975,7 +977,7 @@ def delete_sensors(
     metadata = experiment.ligand_conc_df
     if metadata is not None:
         experiment.ligand_conc_df = metadata[metadata["Sensor"].isin(experiment.sensor_names)].copy()
-    PY_KINETICS.init_fittings()
+    invalidate_fits(PY_KINETICS, {experiment_name}, set(list_of_sensor_names))
 
     return (
         f"Successfully deleted {len(indexes)} sensor(s) "
@@ -1036,8 +1038,8 @@ def subtract_experiment(experiment_id: str = '1',
 
     only_interaction = compatibility_type == "interaction"
 
-    target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction = only_interaction)
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, inplace):
+        target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction=only_interaction)
 
     return (
         f"Experiment '{reference_experiment_name}' subtracted from experiment "
@@ -1079,13 +1081,12 @@ def subtract_sensor_columns(experiment_id: str = '1',
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
 
-    experiment = PY_KINETICS.experiments[experiment_name]
-    subtraction_messages = experiment.subtraction_by_column(
-        sensors_column_one,
-        sensors_column_two,
-        inplace=inplace,
-    )
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, inplace) as experiment:
+        subtraction_messages = experiment.subtraction_by_column(
+            sensors_column_one,
+            sensors_column_two,
+            inplace=inplace,
+        )
 
     return (
         f"Sensor column {sensors_column_two} subtracted from column "
@@ -1142,8 +1143,8 @@ def inter_step_correction(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    PY_KINETICS.experiments[experiment_name].assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+        experiment.assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
     return f"Inter-step correction (shift association) done for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -1193,8 +1194,8 @@ def align_dissociation(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    PY_KINETICS.experiments[experiment_name].align_dissociation(sensor_names, in_place, new_names, npoints)
-    PY_KINETICS.init_fittings()
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+        experiment.align_dissociation(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
     return f"Dissociation phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
@@ -1285,7 +1286,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         raise ToolError(str(exc)) from None
 
     # PyKinGenie replaces the selection atomically after validating it.
-    PY_KINETICS.generate_fittings(pd.DataFrame(rows), trim_time=trim_time)
+    table = pd.DataFrame(rows)
+    PY_KINETICS.generate_fittings(table, trim_time=trim_time)
+    record_sources(PY_KINETICS, table)
 
     # Find the names of the generated fittings
     fitting_names = PY_KINETICS.fittings_names
