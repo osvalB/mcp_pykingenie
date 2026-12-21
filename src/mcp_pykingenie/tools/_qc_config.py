@@ -9,7 +9,8 @@ from pykingenie import PostErrorQCConfig, PostFitQCConfig, PreFitQCConfig
 from mcp_pykingenie.mcp import mcp
 
 from . import _pykingenie as kg
-from ._qc import json_value, stage_settings
+from ._fit_state import stage_settings
+from ._qc import json_value
 
 Stage = Literal["prefit", "postfit", "posterror"]
 _CLASSES = {"prefit": PreFitQCConfig, "postfit": PostFitQCConfig, "posterror": PostErrorQCConfig}

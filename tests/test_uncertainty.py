@@ -164,10 +164,13 @@ async def test_single_curve_uses_rss_only(prepared, monkeypatch):
     assert "LOO not_applicable. Uncertainty QC = not_evaluated." in result["message"]
     assert not loo["posterror"]["loo_applicable"]
     assert kg.get_leave_one_out_results() == []
+    assert uncertainty(detail="full")["snapshots"] == []
     [rss] = await kg.calc_rss_errors()
     assert rss["status"] == "completed"
     assert set(uncertainty()["checks"]) == {"rss_precision"}
     assert f"Uncertainty QC = {rss['posterror']['flag']}. The verdict uses RSS." in await kg.calc_leave_one_out_errors()
+    [snapshot] = uncertainty(detail="full")["snapshots"]
+    assert snapshot["method"] == "rss" and snapshot["snapshot_id"] == 1
 
 
 @pytest.mark.asyncio

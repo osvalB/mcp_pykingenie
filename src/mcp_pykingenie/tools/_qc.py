@@ -3,7 +3,6 @@
 import math
 import warnings
 from copy import copy
-from dataclasses import asdict
 from typing import Any
 
 import numpy as np
@@ -11,8 +10,8 @@ import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.observations import observed_mask
 
-from ._fit_state import family_view, record_submission, verdict
-from ._uncertainty import posterror, uncertainty_message
+from ._fit_state import family_view, record_submission, stage_settings, verdict
+from ._uncertainty import posterror, record_calculation, uncertainty_message
 
 KINDS = ("kinetics", "steady_state")
 
@@ -70,20 +69,6 @@ def prefit(analysis, names, model, fit_sigma, detail="summary"):
             record.update({k: v for k, v in data.items() if k != "flags"})
         results[name] = record
     return json_value(results)
-
-
-def stage_settings(analysis, stage):
-    """Capture the analyzer settings, including resolved model-specific RSS limits."""
-    config = getattr(analysis, f"{stage}_qc")
-    if config is False:
-        return {"enabled": False, "settings": None}
-    data = {"enabled": True, "settings": asdict(config)}
-    if stage == "posterror":
-        data["rss_width_limits"] = {
-            model: dict(zip(("warn", "fail"), config.rss_width_limits(one_to_one=plain), strict=True))
-            for model, plain in (("plain_one_to_one", True), ("other", False))
-        }
-    return data
 
 
 def _fit_settings(options):
@@ -207,6 +192,15 @@ def submit(analysis, kind, force, **options):
     if steady:
         saved = family_view(analysis, kind, fitted_only=True)
         evidence = posterror(saved, kind)
+        for name, fit in saved.fittings.items():
+            if getattr(fit, "df_fit_ci95_details", None) is not None:
+                record_calculation(
+                    fit._mcp_submissions[kind],
+                    "rss",
+                    {"status": "recorded_during_fit"},
+                    evidence[name],
+                    qc_config["posterror"],
+                )
     for row in reports:
         row["posterror"] = json_value(evidence.get(row["Dataset"], verdict(analysis.posterror_qc, None)))
     for warning in caught:

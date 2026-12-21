@@ -1,11 +1,11 @@
 """Calculate uncertainty explicitly and read saved PyKinGenie evidence separately."""
 
-from copy import copy
+from copy import copy, deepcopy
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
 
-from ._fit_state import family_view, verdict
+from ._fit_state import family_view, stage_settings, verdict
 
 
 def _evidence(fit, method):
@@ -14,18 +14,45 @@ def _evidence(fit, method):
     return getattr(fit, "df_fit_loo_details", None)
 
 
-def uncertainty_message(qc):
-    """Explain the combined verdict separately from the latest calculation's status."""
-    parts = [f"Uncertainty QC = {qc['flag']}."]
+def _contributing_methods(qc):
     checks = qc.get("checks", {})
     methods = []
     if any(key.startswith("loo_") for key in checks):
-        methods.append("LOO")
+        methods.append("loo")
     if "rss_precision" in checks:
-        methods.append("RSS")
+        methods.append("rss")
+    return methods
+
+
+def uncertainty_message(qc):
+    """Explain the combined verdict separately from the latest calculation's status."""
+    parts = [f"Uncertainty QC = {qc['flag']}."]
+    methods = [method.upper() for method in _contributing_methods(qc)]
     if methods:
         parts.append(f"The verdict uses {' and '.join(methods)}.")
     return " ".join([*parts, *qc["reasons"]])
+
+
+def _compact(attempt):
+    """Keep per-omission data in the latest full report only."""
+    return {key: value for key, value in attempt.items() if key != "retry_omissions"}
+
+
+def record_calculation(submission, method, outcome, quality, config):
+    """Save the assessment once, separately from later reclassification of the same evidence."""
+    if outcome["status"] != "not_applicable":
+        outcome["snapshot_id"] = len(submission.uncertainty_snapshots) + 1
+        if outcome.get("previous_evidence_retained"):
+            previous = submission.calculations.get(method, {})
+            outcome["retained_snapshot_id"] = previous.get("retained_snapshot_id", previous.get("snapshot_id"))
+        # Only capture the verdict itself. Including calculations or history
+        # here would recursively copy older reports on every retry.
+        assessment = {key: quality[key] for key in ("flag", "reasons", "checks")}
+        assessment["methods"] = _contributing_methods(quality)
+        snapshot = {"method": method, **_compact(outcome), "qc_config": config, "posterror": assessment}
+        submission.uncertainty_snapshots.append(deepcopy(snapshot))
+    submission.calculations[method] = outcome
+    quality["calculations"][method] = _compact(outcome)
 
 
 def _classify_one(view, name, fit, detail):
@@ -59,11 +86,13 @@ def posterror(view, kind, detail="summary"):
     """Keep raw evidence and calculation status available even if classification fails."""
     results = {}
     for name, fit in view.fittings.items():
-        calculations = fit._mcp_submissions[kind].calculations
-        if detail != "full" and "retry_omissions" in calculations.get("loo", {}):
-            attempt = {k: v for k, v in calculations["loo"].items() if k != "retry_omissions"}
-            calculations = {**calculations, "loo": attempt}
-        result = {**verdict(view.posterror_qc, None), "checks": {}, "calculations": calculations}
+        submission = fit._mcp_submissions[kind]
+        result = {**verdict(view.posterror_qc, None), "checks": {}}
+        if detail == "full":
+            result["calculations"] = submission.calculations
+            result["snapshots"] = submission.uncertainty_snapshots
+        else:
+            result["calculations"] = {key: _compact(value) for key, value in submission.calculations.items()}
         try:
             if kind == "kinetics":
                 result["loo_applicable"] = _loo_applicable(fit)
@@ -150,6 +179,7 @@ def _calculate_rss(view, fit):
 def calculate(analysis, names, method):
     """Report every requested dataset, including those without a current kinetic fit."""
     rows = []
+    config = stage_settings(analysis, "posterror")
     for name in names:
         row = {
             "Dataset": name,
@@ -183,9 +213,10 @@ def calculate(analysis, names, method):
         else:
             outcome = _calculate_rss(view, fit)
         fit.save_fit_result()
-        fit._mcp_submissions["kinetics"].calculations[method] = outcome
+        quality = posterror(view, "kinetics")[name]
+        record_calculation(fit._mcp_submissions["kinetics"], method, outcome, quality, config)
         row.update(outcome)
-        row["posterror"] = posterror(view, "kinetics")[name]
+        row["posterror"] = quality
     return rows
 
 
@@ -198,7 +229,8 @@ def rss_records(analysis, names, kind):
         view = family_view(analysis, family, fitted_only=True, names=names)
         for name, fit in view.fittings.items():
             table = _evidence(fit, "rss")
-            attempt = fit._mcp_submissions[family].calculations.get("rss")
+            submission = fit._mcp_submissions[family]
+            attempt = submission.calculations.get("rss")
             if table is None and not attempt:
                 continue
             rows.append(
@@ -206,6 +238,7 @@ def rss_records(analysis, names, kind):
                     "Dataset": name,
                     "kind": family,
                     "calculation": attempt or {"status": "recorded_during_fit"},
+                    "snapshots": submission.snapshots_for("rss"),
                     "intervals": table if table is not None else [],
                 }
             )

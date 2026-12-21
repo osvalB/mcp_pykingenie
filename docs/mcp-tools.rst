@@ -219,6 +219,20 @@ can still fail QC. If LOO fails to run, a verdict may still be available
 from saved RSS intervals. In structured results, read ``posterror.flag``
 and ``posterror.reasons`` alongside the calculation status.
 
+Use ``get_qc_results(stage="posterror", detail="full")`` to compare the
+current verdict with ``posterror.snapshots``. Each kinetic LOO or RSS
+calculation and each automatic steady-state RSS calculation saves its
+status, QC settings, combined verdict, reasons, individual check verdicts
+and contributing methods. Reading results or changing thresholds leaves
+the snapshots unchanged. Skipped and inapplicable requests add no snapshot.
+
+The ``snapshot_id`` counts calculations in order for each dataset and fit
+family. Submitting a new fit starts a new history for that family.
+``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
+return only their own method's snapshots. If a failed retry keeps earlier
+estimates, ``retained_snapshot_id`` identifies the calculation that produced
+them.
+
 If the uncertainty classifier raises an error for one dataset, its verdict
 is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
 calculations keep their status and results. The remaining datasets continue

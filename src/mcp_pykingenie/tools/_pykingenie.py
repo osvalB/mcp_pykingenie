@@ -1506,7 +1506,8 @@ def get_leave_one_out_results(
 
     Summary preserves the original Name and parameter columns. Omissions
     include failed refits, reasons, trace, cycle, group and injected dose.
-    Full returns both tables and the last calculation outcome per dataset.
+    Full returns both tables, the last calculation outcome and the original
+    uncertainty QC snapshots for each LOO calculation on this fit.
     When calculation.previous_evidence_retained is true, summary and omissions
     describe the retained results. Read calculation.retry_omissions for any
     individual refits from the failed attempt.
@@ -1519,9 +1520,18 @@ def get_leave_one_out_results(
         summary = getattr(fit, "df_fit_loo", None)
         omissions = getattr(fit, "df_fit_loo_details", None)
         if detail == "full":
-            attempt = fit._mcp_submissions["kinetics"].calculations.get("loo")
+            submission = fit._mcp_submissions["kinetics"]
+            attempt = submission.calculations.get("loo")
             if attempt or summary is not None or omissions is not None:
-                results.append({"Dataset": name, "summary": summary, "omissions": omissions, "calculation": attempt})
+                results.append(
+                    {
+                        "Dataset": name,
+                        "summary": summary,
+                        "omissions": omissions,
+                        "calculation": attempt,
+                        "snapshots": submission.snapshots_for("loo"),
+                    }
+                )
         else:
             table = summary if detail == "summary" else omissions
             if table is not None:
@@ -1544,7 +1554,10 @@ async def calc_rss_errors(datasets: list[str] | None = None) -> list[dict[str, A
 def get_rss_results(
     kind: Literal["kinetics", "steady_state", "all"] = "kinetics", datasets: list[str] | None = None
 ) -> list[dict[str, Any]]:
-    """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting."""
+    """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting.
+
+    Snapshots preserve the uncertainty QC verdict and settings at each RSS calculation.
+    """
     names = _qc.select_datasets(PY_KINETICS, datasets)
     return _qc.json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))
 
@@ -1593,6 +1606,8 @@ def get_qc_results(
     Read submission.settings for the original fit options. With detail="full"
     and stage="all" or "postfit", submission.qc_config contains each stage's
     enabled state and thresholds when the fit was submitted.
+    For stage="posterror" or "all", detail="full" includes posterror.snapshots
+    in calculation order. Compare them with the current posterror verdict.
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.

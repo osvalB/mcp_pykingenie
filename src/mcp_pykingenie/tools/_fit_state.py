@@ -1,7 +1,7 @@
 """Keep the latest submission separate from PyKinGenie's archive of successful fits."""
 
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -14,6 +14,25 @@ class Submission:
     qc_config: dict
     report: dict = field(default_factory=dict)
     calculations: dict = field(default_factory=dict)
+    uncertainty_snapshots: list[dict] = field(default_factory=list)
+
+    def snapshots_for(self, method):
+        """Return the assessments for one method in calculation order."""
+        return [entry for entry in self.uncertainty_snapshots if entry["method"] == method]
+
+
+def stage_settings(analysis, stage):
+    """Capture the analyzer settings, including resolved model-specific RSS limits."""
+    config = getattr(analysis, f"{stage}_qc")
+    if config is False:
+        return {"enabled": False, "settings": None}
+    data = {"enabled": True, "settings": asdict(config)}
+    if stage == "posterror":
+        data["rss_width_limits"] = {
+            model: dict(zip(("warn", "fail"), config.rss_width_limits(one_to_one=plain), strict=True))
+            for model, plain in (("plain_one_to_one", True), ("other", False))
+        }
+    return data
 
 
 def verdict(config, result):
