@@ -97,6 +97,27 @@ async def test_default_fit_text_reports_actual_postfit_qc_and_reasons(prepared, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["kinetics", "steady_state"])
+async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
+    rows = kg.obtain_sample_info_table()[:8]
+    for i, row in enumerate(rows):
+        row["Select"] = True
+        row["SampleID"] = "Sample" if i < 5 else "Sample: control"
+    kg.initiate_fitting_datasets(rows)
+    submit = kg.run_kinetics_fitting if kind == "kinetics" else kg.run_steady_state_fitting
+    with pytest.warns(UserWarning, match="Sample: control: .*fit skipped") as caught:
+        response = await submit(structured=True)
+    good, control = response["datasets"]
+    assert good["Dataset"] == "Sample" and good["fit_status"] == "converged"
+    assert good["reasons"] == []
+    assert control["Dataset"] == "Sample: control" and control["fit_status"] == "blocked"
+    assert control["reasons"] == [str(caught[0].message).removeprefix("Sample: control: ")]
+    assert response["message"].count(control["reasons"][0]) == 1
+    saved = kg.get_qc_results(kind=kind, stage="postfit")
+    assert [row["submission"]["reasons"] for row in saved] == [[], control["reasons"]]
+
+
+@pytest.mark.asyncio
 async def test_report_mixed_batch_and_reclassify_without_fitting(prepared, monkeypatch):
     other = deepcopy(next(iter(prepared.fittings.values())))
     other.assoc_lst = [y * 0 for y in other.assoc_lst]

@@ -149,6 +149,19 @@ def _curve_exclusions(fit, region):
             yield i + 1, "No finite observations in either phase of the fit window"
 
 
+def _dataset_warnings(names, caught):
+    """Match PyKinGenie's name prefix once, even when a name contains ': '."""
+    reasons = {name: [] for name in names}
+    prefixes = sorted(((f"{name}: ", name) for name in reasons), key=lambda pair: len(pair[0]), reverse=True)
+    for warning in caught:
+        message = str(warning.message)
+        for prefix, name in prefixes:
+            if message.startswith(prefix):
+                reasons[name].append(message.removeprefix(prefix))
+                break
+    return reasons
+
+
 def submit(analysis, kind, force, **options):
     """Record the actual batch outcome, independently of post-fit quality."""
     if not analysis.fittings_names:
@@ -163,12 +176,13 @@ def submit(analysis, kind, force, **options):
         warnings.simplefilter("always", UserWarning)
         run(force=force, **options)
     record_submission(analysis, kind, qc_config)
+    warnings_by_dataset = _dataset_warnings(analysis.fittings, caught)
     reports = []
     for name, fit in analysis.fittings.items():
         current = fit._mcp_submissions[kind]
         eligibility = preview[name]
         blocked = eligibility[kind] == "blocked" and not force
-        reasons = [str(w.message).removeprefix(f"{name}: ") for w in caught if str(w.message).startswith(f"{name}: ")]
+        reasons = warnings_by_dataset[name]
         if steady and fit.is_single_cycle:
             blocked = True
             reasons.append("Single-cycle data support kinetics only.")
