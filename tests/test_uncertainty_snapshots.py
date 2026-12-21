@@ -31,8 +31,14 @@ async def test_loo_and_rss_snapshots_keep_original_checks_and_settings_across_re
     for key in ("flag", "reasons", "checks"):
         assert first["posterror"][key] == loo["posterror"][key]
     reset_qc_config("posterror")
-    assert report()["flag"] == "pass"
-    assert report()["snapshots"] == [first]
+    # The guide compares all three points in time in one MCP response.
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_qc_results", {"kind": "kinetics", "detail": "full"})
+        assert not result.is_error
+        [row] = result.structured_content["result"]
+    assert row["submission"]["qc_config"]["posterror"]["settings"]["loo_cv_fail"] == 60
+    assert row["posterror"]["flag"] == "pass"
+    assert row["posterror"]["snapshots"] == [first]
     assert "snapshots" not in report(detail="summary")
     [rss] = await kg.calc_rss_errors()
     one, two = report()["snapshots"]

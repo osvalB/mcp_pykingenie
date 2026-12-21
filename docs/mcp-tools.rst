@@ -280,7 +280,7 @@ family. Submitting a new fit starts a new history for that family.
 ``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
 return only their own method's snapshots. If a failed retry keeps earlier
 estimates, ``retained_snapshot_id`` identifies the calculation that produced
-them.
+them. See :ref:`qc-history` for an example comparing thresholds and verdicts.
 
 If the uncertainty classifier raises an error for one dataset, its verdict
 is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed

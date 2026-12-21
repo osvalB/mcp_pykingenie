@@ -63,7 +63,7 @@ then request detail for specific datasets.
    * - ``curves``
      - Pre-fit curve checks, phase or group nRMSE, dissociation, influential omissions and RSS endpoints.
    * - ``full``
-     - All of the above plus eligibility at submission.
+     - All of the above for the requested stages. Post-fit includes submission eligibility and settings. Post-error includes the calculation history.
 
 For example, to inspect uncertainty on the bundled sample, pass these
 arguments to ``get_qc_results``.
@@ -85,7 +85,7 @@ contributes at most a warning to the combined uncertainty verdict.
 verdict. Neither counts as a pass. Missing or non-finite numeric values are
 JSON ``null``. Curve numbers start at one.
 
-``get_leave_one_out_results`` returns the original summary by default.
+``get_leave_one_out_results`` returns the latest available summary by default.
 Use ``detail="omissions"`` for individual trials, including failed refits
 and reasons, or ``detail="full"`` for both tables and calculation status.
 
@@ -152,6 +152,47 @@ Changing thresholds never refits a dataset. A new pre-fit preview applies
 to future submissions. It leaves the curves that produced an existing
 fit unchanged. Compare ``submission.postfit`` to ``postfit`` to see how the
 original verdict differs from the evaluation under current settings.
+
+.. _qc-history:
+
+Compare historical and current QC
+---------------------------------
+
+Call ``get_qc_results(kind="kinetics", detail="full")`` for the dataset.
+Keep the default ``stage="all"`` to see the fit submission and uncertainty
+history together. Use ``kind="steady_state"`` for the other fit family.
+
+* **At fit submission**, ``submission.qc_config`` records all three stages.
+  ``submission.postfit`` gives the original fit verdict.
+* **At each uncertainty calculation**, an entry in ``posterror.snapshots``
+  records the attempted ``method``, its ``status``, the uncertainty
+  ``qc_config`` and the combined ``posterror`` verdict at that time. Check
+  the entry's ``posterror.methods`` to see which estimates contributed.
+  Automatic steady-state RSS calculations also create snapshots.
+* **Now**, ``postfit`` and ``posterror.flag`` reflect the current settings
+  and available evidence. Inspect ``get_qc_config(stage="posterror")`` for
+  the active thresholds. Reading results and changing thresholds add no
+  snapshots. Skipped and inapplicable requests also leave history unchanged.
+
+For example, suppose the fit was submitted with
+``submission.qc_config.posterror.settings.loo_cv_fail`` at 60%. At the time
+of the first LOO calculation, the failure threshold was 2%. A Kd CV of
+2.37% failed. After restoring the defaults, the same evidence can pass.
+Snapshot 1 still shows ``qc_config.settings.loo_cv_fail = 2`` and
+``posterror.flag = "fail"``. The changed verdict requires no new refits.
+
+If RSS runs next, snapshot 2 can include both LOO and RSS in its verdict.
+If a later LOO retry fails, check ``posterror.calculations.loo``. A
+``previous_evidence_retained`` value of ``true`` and ``retained_snapshot_id``
+of 1 mean the estimates came from the first calculation. Report the failed
+retry separately, even if the combined verdict passes.
+
+Snapshot IDs count attempts within one dataset and fit family. The
+method-specific readers keep those IDs, so the LOO history in this example
+contains snapshots 1 and 3. Snapshots keep assessments in memory. Save the
+full results separately if you need historical tables. A new fit submission
+replaces that family's history even if blocked or failed. Rebuilding a
+dataset clears both families for it. See :ref:`selective-regeneration`.
 
 .. _selective-regeneration:
 
