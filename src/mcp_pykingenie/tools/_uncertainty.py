@@ -33,11 +33,15 @@ def posterror(view, kind, detail="summary"):
     for name, fit in view.fittings.items():
         data = checks.get(name, {})
         individual = data.get("checks", {})
+        calculations = fit._mcp_submissions[kind].calculations
+        if detail != "full" and "retry_omissions" in calculations.get("loo", {}):
+            attempt = {k: v for k, v in calculations["loo"].items() if k != "retry_omissions"}
+            calculations = {**calculations, "loo": attempt}
         result = {
             "flag": data.get("flag", "not_evaluated" if view.posterror_qc else "disabled"),
             "reasons": data.get("reasons", []),
             "checks": {key: check["flag"] for key, check in individual.items()},
-            "calculations": fit._mcp_submissions[kind].calculations,
+            "calculations": calculations,
         }
         if kind == "kinetics":
             # The 1.1.0 helper used by all three LOO checks accounts for masked
@@ -63,33 +67,67 @@ def posterror(view, kind, detail="summary"):
     return results
 
 
-def _calculate_one(view, fit, method):
-    """Profile the original model or refit omissions for just this dataset."""
-    if method == "loo" and not _loo_applicable(fit):
+def _usable_loo(summary):
+    """PyKinGenie populates a parameter only after two usable refits."""
+    return summary is not None and summary.notna().any(axis=None)
+
+
+def _calculate_loo(fit):
+    """Replace the current LOO evidence only when the retry yields estimates."""
+    if not _loo_applicable(fit):
         return {"status": "not_applicable", "reason": "LOO needs two fitted curves. Use calc_rss_errors."}
 
+    # The native LOO method replaces the snapshot at this key even when
+    # every omission fails. Keep the independent pre-retry snapshot itself.
+    key = fit.save_fit_result()
+    previous = fit.fit_results[key]
+    retain = bool(_usable_loo(previous.get("df_fit_loo")))
+    failure = {"status": "failed", "previous_evidence_retained": retain}
+    try:
+        fit.calc_leave_one_out_errors()
+    except Exception as exc:  # noqa: BLE001 - the optimizer may abort before producing any rows
+        failure["reason"] = str(exc)
+    else:
+        if _usable_loo(getattr(fit, "df_fit_loo", None)):
+            return {"status": "completed"}
+        failure["reason"] = "No parameter has two usable leave-one-out estimates."
+        omissions = _evidence(fit, "loo")
+        if omissions is not None and not omissions.empty:
+            counts = omissions["Status"].value_counts().to_dict()
+            failure["omission_counts"] = counts
+            if counts.get("failed"):
+                failure["reason"] = f"{counts['failed']} of {len(omissions)} refits failed. " + failure["reason"]
+            if retain:
+                failure["retry_omissions"] = omissions
+        if not retain:
+            # With no usable prior summary the new omissions are the only
+            # evidence for coverage and should stay available in the fitter.
+            return failure
+
+    # Restore all model-specific LOO outputs, including individual rates.
+    # calculate() saves this state back into the configuration history.
+    fit.fit_results[key] = previous
+    fit.restore_fit_result(key)
+    return failure
+
+
+def _calculate_rss(view, fit):
+    """Profile the original model for just this dataset."""
     saved = fit.save_fit_result()
     try:
-        if method == "rss":
-            # Omitted overrides tell PyKinGenie to use the saved fit settings.
-            view.calculate_asymmetric_error()
-            table = _evidence(fit, method)
-            if table is None or table.empty:
-                return {"status": "failed", "reason": "No RSS profile endpoints were returned."}
-            if not table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
-                return {"status": "incomplete", "reason": "Inspect endpoint statuses in get_rss_results."}
-        else:
-            # Calling the fitter directly preserves exceptions which the batch
-            # method replaces with a failed-fitter list.
-            fit.calc_leave_one_out_errors()
-            if fit.df_fit_loo is None or fit.df_fit_loo.isna().all(axis=None):
-                return {"status": "failed", "reason": "No parameter has two usable leave-one-out estimates."}
+        # Omitted overrides tell PyKinGenie to use the saved fit settings.
+        view.calculate_asymmetric_error()
+        table = _evidence(fit, "rss")
+        if table is None or table.empty:
+            return {"status": "failed", "reason": "No RSS profile endpoints were returned."}
+        if not table[["Lower status", "Upper status"]].eq("resolved").all(axis=None):
+            return {"status": "incomplete", "reason": "Inspect endpoint statuses in get_rss_results."}
     except Exception as exc:  # noqa: BLE001 - isolate optimizer failures to this dataset
         fit.restore_fit_result(saved)
         return {
             "status": "failed",
             "reason": str(exc),
-            "previous_evidence_retained": _evidence(fit, method) is not None,
+            "previous_evidence_retained": _evidence(fit, "rss") is not None,
         }
     return {"status": "completed"}
 
@@ -114,7 +152,7 @@ def calculate(analysis, names, method):
         if fit is None:
             row.update(status="skipped", reason="No current kinetic fit.")
             continue
-        outcome = _calculate_one(view, fit, method)
+        outcome = _calculate_loo(fit) if method == "loo" else _calculate_rss(view, fit)
         fit.save_fit_result()
         fit._mcp_submissions["kinetics"].calculations[method] = outcome
         row.update(outcome)

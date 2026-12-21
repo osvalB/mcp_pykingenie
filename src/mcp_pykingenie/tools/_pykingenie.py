@@ -1474,6 +1474,7 @@ async def calc_leave_one_out_errors(
     Each dataset's message includes the calculation status and combined
     uncertainty QC for available LOO and RSS results. Request structured=True
     for individual checks. With one fitted curve, use calc_rss_errors instead.
+    A failed retry retains the previous usable estimates for this kinetic fit.
     """
     selected = _qc.select_datasets(PY_KINETICS, datasets)
     rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
@@ -1506,6 +1507,9 @@ def get_leave_one_out_results(
     Summary preserves the original Name and parameter columns. Omissions
     include failed refits, reasons, trace, cycle, group and injected dose.
     Full returns both tables and the last calculation outcome per dataset.
+    When calculation.previous_evidence_retained is true, summary and omissions
+    describe the retained results. Read calculation.retry_omissions for any
+    individual refits from the failed attempt.
     """
     if detail not in ("summary", "omissions", "full"):
         raise ToolError(f"Unknown leave-one-out detail {detail!r}.")

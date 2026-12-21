@@ -219,6 +219,19 @@ can still fail QC. If LOO fails to run, a verdict may still be available
 from saved RSS intervals. In structured results, read ``posterror.flag``
 and ``posterror.reasons`` alongside the calculation status.
 
+If a leave-one-out retry yields no usable estimates, the latest usable
+results for that kinetic fit still contribute to QC. Call
+``get_leave_one_out_results(detail="full")`` to compare the retained
+``summary`` and ``omissions`` with the latest ``calculation``. Its
+``previous_evidence_retained`` flag indicates whether earlier results were
+kept. When available, ``calculation.retry_omissions`` lists the individual
+refits from the failed attempt. With no earlier estimates, the first failed
+attempt's diagnostics remain in ``omissions``.
+
+PyKinGenie needs at least two usable refits to estimate a parameter.
+When at least one parameter has an estimate, the new calculation replaces
+the previous results even if uncertainty QC returns ``fail``.
+
 Set ``structured=true`` on either fitting tool to see how many curves were
 selected (``selected_curves``) and how many contributed measurements
 (``fitted_curves``). Each completed fit lists omitted trace numbers in
