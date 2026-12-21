@@ -1513,9 +1513,11 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
         Heterogeneous-ligand Kd1 candidates in µM. Supply a nonempty list
         of finite, positive numbers or null for automatic initialization.
     Kd2_values : list, optional
-        Kd2 candidates in µM, with the same rules as Kd1. Two explicit
-        grids must allow a pair with Kd1 < Kd2 within each dataset's bounds.
-        Invalid grids leave the previous fits and QC results intact.
+        Kd2 candidates in µM, with the same rules as Kd1. Each eligible
+        dataset needs a pair with Kd1 < Kd2 within its fitting bounds.
+        With one automatic grid, a preliminary 1:1 fit on a copy of each
+        eligible dataset checks the grid before submission. A validation
+        error preserves the previous fits, uncertainty results and QC history.
     fit_signal_ratio : bool
         ``'one_to_one_if'`` only: fit a different signal for the induced
         complex than for the intermediate complex.

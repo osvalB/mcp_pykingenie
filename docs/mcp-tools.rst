@@ -353,14 +353,23 @@ see how the verdict changed. Regenerating a dataset clears its saved records.
 For ``two_to_one_heterogeneous_ligand`` kinetics, omit ``Kd1_values`` or
 ``Kd2_values`` (or pass ``null``) to let PyKinGenie initialize that grid.
 Each explicit grid must be a nonempty list of finite, positive numbers in
-µM. With both grids supplied, at least one pair must satisfy ``Kd1 < Kd2``
+µM. At least one pair must satisfy ``Kd1 < Kd2``
 and ``Kd2 >= 10 * min(Kd1, lowest positive concentration / 10)`` for each
 dataset to be fitted. The two lists need not have equal lengths.
 
-The server checks explicit grids before starting the batch, including
-when ``force=true``. A rejected request leaves previous fits and their QC
-history intact. When either grid is automatic, PyKinGenie determines
-the available pairs during fitting.
+When you supply just one grid, the server runs a preliminary 1:1 fit on
+a copy of each eligible dataset using the requested ``linked_smax``.
+PyKinGenie 1.1 starts the automatic Kd1 grid at 0.01 times the preliminary
+Kd and ends the automatic Kd2 grid at 100 times that Kd. The server checks
+the supplied candidates against these limits and the dose bound before
+submitting the batch. With both grids automatic, PyKinGenie initializes
+them during fitting without an extra validation fit.
+
+Validation covers only the selected datasets that will be fitted, including
+otherwise blocked datasets when ``force=true``. If a preliminary fit fails
+or a grid has no feasible pair, the error identifies the dataset. The
+whole request is rejected and previous fits, uncertainty results and QC
+history stay available.
 
 .. list-table::
    :header-rows: 1

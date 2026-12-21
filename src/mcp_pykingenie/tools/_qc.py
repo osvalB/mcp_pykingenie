@@ -177,7 +177,14 @@ def _submit_batch(analysis, kind, force, options):
     model = options["fitting_model"] if steady else "one_to_one"
     preview = prefit(analysis, analysis.fittings_names, model, steady and options["fit_sigma"])
     if not steady and options["fitting_model"] == "two_to_one_heterogeneous_ligand":
-        check_dose_bounds(analysis.fittings, preview, force, options["Kd1_values"], options["Kd2_values"])
+        check_dose_bounds(
+            analysis.fittings,
+            preview,
+            force,
+            options["Kd1_values"],
+            options["Kd2_values"],
+            shared_smax=options["shared_smax"],
+        )
     run = analysis.submit_steady_state_fitting if steady else analysis.submit_kinetics_fitting
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)
