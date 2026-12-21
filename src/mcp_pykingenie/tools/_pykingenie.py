@@ -1601,7 +1601,9 @@ def create_export_df(export_type: str = 'raw') -> list[dict[str, Any]]:
     This calls ``PY_KINETICS.create_export_df`` for all generated fitting
     objects. Raw export returns the measured association and dissociation
     signals; fitted export returns fitted curves after ``run_kinetics_fitting``
-    has been called.
+    has been called. The analyte concentration is zero during dissociation.
+    ``Injection_concentration_micromolar`` retains the dose in both phases.
+    Use ``export_kingenie_surface_csv`` to save a reloadable CSV file.
 
     Parameters
     ----------
