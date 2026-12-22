@@ -1,6 +1,6 @@
 """Check single-cycle selection against PyKinGenie using the complete injection table."""
 
-from copy import copy
+from copy import copy, deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -347,6 +347,52 @@ def test_bad_location_on_unrelated_exclusion_does_not_affect_preparation(injecti
     kg.initiate_fitting_datasets(injections)
     fit = kg.PY_KINETICS.fittings["AE.A244"]
     assert len(fit.assoc_lst) == len(injections) - 1
+    assert fit.initial_state_traces == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_conflicting_injection_selections_preserve_saved_fit_in_either_order(injections, explicit):
+    if explicit:
+        for row in injections:
+            row["Cycle_ID"] = 0
+    kg.initiate_fitting_datasets(injections)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    analysis = kg.PY_KINETICS
+    fit = analysis.fittings["AE.A244"]
+    params = kg.get_fitting_parameters()
+    qc = deepcopy(analysis.postfit_qc_results)
+    assert params and qc and fit.initial_state_traces == ()
+
+    excluded = dict(injections[0], Select=False)
+    async with Client(mcp) as client:
+        for rows, second in (([excluded, *injections], 2), ([*injections, excluded], len(injections) + 1)):
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": rows})
+            assert result.is_error
+            message = result.content[0].text
+            assert f"rows 1 and {second}" in message and "conflicting" in message
+            assert all(value in message for value in ("AE.A244", "carterra", "single_cycle"))
+            assert analysis.fittings["AE.A244"] is fit
+            assert kg.get_fitting_parameters() == params
+            assert analysis.postfit_qc_results == qc
+
+
+@pytest.mark.parametrize("dose", [0, 0.1])
+def test_conflict_uses_resolved_step_for_excluded_injections_and_references(injections, dose):
+    excluded = dict(injections[0], Select=False, Analyte_location=0, Smax_ID=2)
+    excluded[DOSE] = dose
+    del excluded["Experiment"]
+    with pytest.raises(ToolError, match="rows 1 and 2.*conflicting"):
+        kg.initiate_fitting_datasets([excluded, *injections])
+
+
+def test_unrelated_excluded_copy_does_not_conflict_with_selected_cycle(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    unrelated = dict(injections[0], Select=False, Cycle_ID=1)
+    kg.initiate_fitting_datasets([unrelated, *injections])
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert len(fit.assoc_lst) == len(injections)
     assert fit.initial_state_traces == ()
 
 
