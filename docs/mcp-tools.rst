@@ -105,11 +105,20 @@ Experiment Inspection
 Data Processing
 ---------------
 
+Experiment and reference sensor selectors match exact names first.
+Positions start at 1. Zero and negative positions cannot select a sensor
+or experiment from the end of the list.
+
 Editing or deleting a sensor clears each fitting dataset that uses it, including
 both fit types, uncertainty estimates and QC results. This includes joint fits
 across experiments and sensors linked by explicit single-cycle injection history.
 Replacing an experiment clears fits that used its original sensors. Adding a
 copy or an average preserves the existing fits.
+
+If a stale fit prevents PyKinGenie from refreshing a previously requested
+combined kinetic table after an edit, the server clears the table so it
+cannot show deleted results. The response identifies the affected datasets
+and the stale fit. Other fits and their QC history remain available.
 
 Select each physical measurement only once within a ``SampleID``. The
 server identifies it by experiment, sensor and acquisition step. Changing
@@ -132,7 +141,7 @@ The three spellings of micromolar require no rescaling. Missing, ambiguous
 or unsupported units on a required row stop preparation and preserve existing fits.
 
 Set ``trim_time`` to a finite, nonnegative number of seconds. Zero keeps
-all points. A negative value, NaN or infinity stops preparation before
+all points. A boolean, negative value, NaN or infinity stops preparation before
 any existing fits or uncertainty results are replaced.
 
 To omit an injection from a single-cycle fit, keep its row in the sample table

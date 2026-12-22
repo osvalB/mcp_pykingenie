@@ -8,14 +8,14 @@ from collections import Counter
 from decimal import Decimal
 
 import pandas as pd
-import numpy as np
+from pydantic import BeforeValidator
 
 from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
-from ._fit_sources import invalidate_fits, record_sources, sensor_edits
+from ._fit_sources import edit_message, invalidate_fits, record_sources, sensor_edits
 
 from ._fit_state import family_view, record_submission
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -80,6 +80,26 @@ def _normalize_dose(row: dict[str, Any]) -> str | None:
     return unit
 
 
+def _reject_boolean_time(value):
+    """Reject booleans before MCP can coerce them to zero or one second."""
+    if isinstance(value, bool):
+        raise ValueError("trim_time must be a finite, nonnegative number of seconds.")
+    return value
+
+
+def _resolve_name(selector, names):
+    """Prefer exact names, then allow only one-based positions."""
+    if selector in names:
+        return selector
+    if isinstance(selector, bool) or not isinstance(selector, (str, int)):
+        return None
+    try:
+        position = int(selector)
+    except ValueError:
+        return None
+    return names[position - 1] if 1 <= position <= len(names) else None
+
+
 def resolve_experiment_name(experiment_id: str) -> str | None:
     """
     Resolve a PyKinGenie experiment name from a name or 1-based index.
@@ -94,17 +114,7 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     str or None
         The resolved experiment name, or None when the selector is invalid.
     """
-    if experiment_id in PY_KINETICS.experiment_names:
-        return experiment_id
-
-    try:
-        index = int(experiment_id) - 1
-    except ValueError:
-        return None
-    # Negative indices would silently select from the end of the list.
-    if 0 <= index < len(PY_KINETICS.experiment_names):
-        return PY_KINETICS.experiment_names[index]
-    return None
+    return _resolve_name(experiment_id, PY_KINETICS.experiment_names)
 
 
 _LOCATION_DEFAULTS = {"Replicate": 1, "Analyte_location": 0, "Loading_location": 0}
@@ -402,9 +412,9 @@ def import_octet_experiment_base(folder: str = '.', exp_name: str = 'Experiment'
     octet.read_sample_plate_info(files)
 
     PY_KINETICS.add_experiment(octet, exp_name)
-    invalidate_fits(PY_KINETICS, {exp_name})
+    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Octet experiment added from {folder}."
+    return f"Octet experiment added from {folder}." + edit_message(notices)
 
 
 @mcp.tool()
@@ -487,9 +497,9 @@ def import_kingenie_surface_csv(csv: str, exp_name: str = 'Experiment') -> str:
         exp_name = exp_name + str(len(PY_KINETICS.experiment_names))
 
     PY_KINETICS.add_experiment(exp, exp_name)
-    invalidate_fits(PY_KINETICS, {exp_name})
+    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Experiment added from {csv}."
+    return f"Experiment added from {csv}." + edit_message(notices)
 
 
 def resolve_data_path(path: str) -> str:
@@ -710,7 +720,7 @@ def import_binding_data(
             formats = ", ".join(sorted({kind for _, kind in pairs}))
             raise ToolError(f"Import failed ({formats}): {exc}") from None
 
-    invalidate_fits(PY_KINETICS, {experiment.name})
+    notices = invalidate_fits(PY_KINETICS, {experiment.name})
     formats = ", ".join(sorted({kind for _, kind in pairs}))
     lines = [
         f"Experiment '{experiment.name}' imported ({formats}) from {len(pairs)} file(s).",
@@ -727,7 +737,7 @@ def import_binding_data(
     messages = list(dict.fromkeys(str(w.message) for w in caught))
     if messages:
         lines.append("Warnings:\n- " + "\n- ".join(messages))
-    return "\n".join(lines)
+    return "\n".join(lines) + edit_message(notices)
 
 
 @mcp.tool()
@@ -804,9 +814,9 @@ def import_gator_experiment(folder: str = '.', exp_name: str = 'Experiment') -> 
     gator.read_all_gator_data(files)
 
     PY_KINETICS.add_experiment(gator, exp_name)
-    invalidate_fits(PY_KINETICS, {exp_name})
+    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Gator experiment added from {folder}."
+    return f"Gator experiment added from {folder}." + edit_message(notices)
 
 
 @mcp.tool()
@@ -902,9 +912,8 @@ def delete_experiment(experiment_ids: list[str] | str) -> str:
     PY_KINETICS.delete_experiment(names)
 
     message = f"Deleted experiment(s): {', '.join(names)}."
-    removed = invalidate_fits(PY_KINETICS, set(names))
-    if removed:
-        message += f" Fitting datasets were cleared ({', '.join(removed)})."
+    notices = invalidate_fits(PY_KINETICS, set(names))
+    message += edit_message(notices)
     remaining = PY_KINETICS.experiment_names
     return message + (f" Still loaded: {', '.join(remaining)}." if remaining else " No experiments are loaded.")
 
@@ -940,23 +949,20 @@ def align_association(experiment_id: str = '1',
         A confirmation message.
     """
 
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_id) - 1]
-        except (ValueError, IndexError):
-            return f"Experiment with index {experiment_id} not found in kingenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment with index {experiment_id} not found in kingenie."
 
     # If no sensor names are provided, use all sensors in the experiment
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
         experiment.align_association(sensor_names, in_place, new_names)
 
     # Print the message with the experiment and sensor names
-    return f"Association phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
+    return (f"Association phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
+            + edit_message(notices))
 
 
 @mcp.tool()
@@ -989,35 +995,29 @@ def subtract_reference(experiment_id: str = '1', list_of_sensor_names: list[str]
         A confirmation message.
     """
 
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_id) - 1]
-        except (ValueError, IndexError):
-            return f"Experiment with index {experiment_id} not found in kingenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment with index {experiment_id} not found in kingenie."
 
     # If no sensor names are provided, use all sensors in the experiment, different from the reference sensor
     sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    # If the reference sensor is not in the list of sensor names, try to select it by index
-    if reference_sensor not in sensor_names:
-        try:
-            reference_sensor = sensor_names[int(reference_sensor) - 1]
-        except (ValueError, IndexError):
-            return f"Reference sensor '{reference_sensor}' not found in the list of sensors for experiment '{experiment_name}'."
+    reference = _resolve_name(reference_sensor, sensor_names)
+    if reference is None:
+        return f"Reference sensor '{reference_sensor}' not found in the list of sensors for experiment '{experiment_name}'."
+    reference_sensor = reference
 
     if not list_of_sensor_names:
         list_of_sensor_names = [s for s in sensor_names if s != reference_sensor]
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace) as experiment:
+    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (experiment, notices):
         experiment.subtraction(list_of_sensor_names, reference_sensor, inplace)
 
     # Obtain the new names of the sensors after subtraction
     new_sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     return (f"Reference sensor '{reference_sensor}' subtracted from sensors: {list_of_sensor_names}. "
-            f"New sensor names: {new_sensor_names}.")
+            f"New sensor names: {new_sensor_names}." + edit_message(notices))
 
 
 @mcp.tool()
@@ -1045,13 +1045,9 @@ def average_sensors(
         A confirmation message.
     """
 
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_id) - 1]
-        except (ValueError, IndexError):
-            return f"Experiment with index {experiment_id} not found in kingenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment with index {experiment_id} not found in kingenie."
 
     # If no sensor names are provided, use all sensors in the experiment, different from the reference sensor
     sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
@@ -1091,17 +1087,9 @@ def delete_sensors(
         Message describing the result.
     """
 
-    # Resolve experiment name
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            index = int(experiment_id) - 1
-            if index < 0:
-                raise IndexError
-            experiment_name = PY_KINETICS.experiment_names[index]
-        except (ValueError, IndexError):
-            return f"Experiment '{experiment_id}' not found in KinGenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment '{experiment_id}' not found in KinGenie."
 
     experiment = PY_KINETICS.experiments[experiment_name]
     sensor_names = experiment.sensor_names
@@ -1141,12 +1129,12 @@ def delete_sensors(
     metadata = experiment.ligand_conc_df
     if metadata is not None:
         experiment.ligand_conc_df = metadata[metadata["Sensor"].isin(experiment.sensor_names)].copy()
-    invalidate_fits(PY_KINETICS, {experiment_name}, set(list_of_sensor_names))
+    notices = invalidate_fits(PY_KINETICS, {experiment_name}, set(list_of_sensor_names))
 
     return (
         f"Successfully deleted {len(indexes)} sensor(s) "
         f"({', '.join(list_of_sensor_names)}) "
-        f"from experiment '{experiment_name}'."
+        f"from experiment '{experiment_name}'." + edit_message(notices)
     )
 
 @mcp.tool()
@@ -1202,12 +1190,12 @@ def subtract_experiment(experiment_id: str = '1',
 
     only_interaction = compatibility_type == "interaction"
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace):
+    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (_, notices):
         target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction=only_interaction)
 
     return (
         f"Experiment '{reference_experiment_name}' subtracted from experiment "
-        f"'{experiment_name}'. New sensor names: {target_experiment.sensor_names}."
+        f"'{experiment_name}'. New sensor names: {target_experiment.sensor_names}." + edit_message(notices)
     )
 
 
@@ -1245,7 +1233,7 @@ def subtract_sensor_columns(experiment_id: str = '1',
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace) as experiment:
+    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (experiment, notices):
         subtraction_messages = experiment.subtraction_by_column(
             sensors_column_one,
             sensors_column_two,
@@ -1256,7 +1244,7 @@ def subtract_sensor_columns(experiment_id: str = '1',
         f"Sensor column {sensors_column_two} subtracted from column "
         f"{sensors_column_one} for experiment '{experiment_name}'. "
         f"Operations: {subtraction_messages}. "
-        f"New sensor names: {experiment.sensor_names}."
+        f"New sensor names: {experiment.sensor_names}." + edit_message(notices)
     )
 
 @mcp.tool()
@@ -1295,23 +1283,20 @@ def inter_step_correction(experiment_id: str = '1',
         A confirmation message.
     """
 
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_id) - 1]
-        except (ValueError, IndexError):
-            return f"Experiment with index {experiment_id} not found in kingenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment with index {experiment_id} not found in kingenie."
 
     # If no sensor names are provided, use all sensors in the experiment
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
         experiment.assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
-    return f"Inter-step correction (shift association) done for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
+    return (f"Inter-step correction (shift association) done for experiment: {experiment_name} "
+            f"with sensors: {', '.join(sensor_names)}." + edit_message(notices))
 
 @mcp.tool()
 def align_dissociation(experiment_id: str = '1',
@@ -1346,23 +1331,20 @@ def align_dissociation(experiment_id: str = '1',
         A confirmation message.
     """
 
-    if experiment_id not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_id) - 1]
-        except (ValueError, IndexError):
-            return f"Experiment with index {experiment_id} not found in kingenie."
-    else:
-        experiment_name = experiment_id
+    experiment_name = resolve_experiment_name(experiment_id)
+    if experiment_name is None:
+        return f"Experiment with index {experiment_id} not found in kingenie."
 
     # If no sensor names are provided, use all sensors in the experiment
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as experiment:
+    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
         experiment.align_dissociation(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
-    return f"Dissociation phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
+    return (f"Dissociation phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
+            + edit_message(notices))
 
 
 @mcp.tool()
@@ -1399,7 +1381,7 @@ def obtain_sample_info_table() -> list[dict[str, Any]]:
 
 @mcp.tool()
 def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = None,
-                              trim_time: float = 0) -> str:
+                              trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] = 0) -> str:
     """
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
@@ -1454,7 +1436,7 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         A message listing the names of the generated fitting datasets.
     """
 
-    if not math.isfinite(trim_time) or trim_time < 0:
+    if isinstance(trim_time, bool) or not math.isfinite(trim_time) or trim_time < 0:
         raise ToolError("trim_time must be a finite, nonnegative number of seconds.")
 
     if sample_info is None:
@@ -1870,14 +1852,10 @@ def list_experiment_attributes(experiment_name: str) -> dict[str, Any]:
         A dictionary of experiment attributes.
     """
 
-    # Default to the first experiment if no name is provided
-    if experiment_name not in PY_KINETICS.experiment_names:
-        try:
-            experiment_name = PY_KINETICS.experiment_names[int(experiment_name) - 1]
-        except (ValueError, IndexError):
-            raise KeyError(f"Experiment with index {experiment_name} not found in kingenie.")
-
-    experiment = PY_KINETICS.experiments[experiment_name]
+    name = resolve_experiment_name(experiment_name)
+    if name is None:
+        raise KeyError(f"Experiment with index {experiment_name} not found in kingenie.")
+    experiment = PY_KINETICS.experiments[name]
 
     attributes = vars(experiment)
 
