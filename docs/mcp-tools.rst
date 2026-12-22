@@ -258,6 +258,12 @@ An empty selection is an error. A selected dataset without a current
 kinetic fit is reported as ``skipped``. Reading results is still allowed
 when no datasets exist.
 
+LOO and RSS can reactivate a saved kinetic fit after steady-state fitting.
+If a Python caller has already requested PyKinGenie's combined kinetic
+table, each batch refreshes it once across all active kinetic fits.
+If PyKinGenie detects a stale fit during the refresh, the server warns
+and keeps the previous table. Individual calculation outcomes remain available.
+
 The fitting and LOO messages show the verdict for each dataset, including
 ``pass``, and identify the checks that contributed. A completed LOO calculation
 can still fail QC. If LOO fails to run, a verdict may still be available

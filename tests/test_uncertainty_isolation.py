@@ -1,7 +1,9 @@
 """Classification errors must leave estimates and other datasets available."""
 
 from copy import deepcopy
+from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from mcp import Client
 
@@ -14,6 +16,61 @@ from mcp_pykingenie.tools import _uncertainty, update_qc_config
 def batch(prepared):
     prepared.add_fitting(deepcopy(prepared.fittings["wt - imd"]), "other")
     return prepared
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["calc_leave_one_out_errors", "calc_rss_errors"])
+async def test_uncertainty_refreshes_only_an_existing_table_after_each_batch(batch, tool):
+    await kg.run_kinetics_fitting()
+    await kg.run_steady_state_fitting()
+    async with Client(mcp) as client:
+        first = await client.call_tool(tool, {"datasets": ["wt - imd"]})
+        assert not first.is_error
+        assert not hasattr(batch, "fit_params_kinetics_all")
+        assert set(batch.get_fitting_results()["Name"]) == {"wt - imd"}
+
+        # Re-activating the other fit must include both active datasets.
+        with patch.object(batch, "get_fitting_results", wraps=batch.get_fitting_results) as refresh:
+            second = await client.call_tool(tool, {"datasets": ["other"]})
+            assert not second.is_error
+            refresh.assert_called_once_with()
+        assert set(batch.fit_params_kinetics_all["Name"]) == {"wt - imd", "other"}
+        cached = batch.fit_params_kinetics_all.copy()
+        pd.testing.assert_frame_equal(cached, batch.get_fitting_results())
+
+
+@pytest.mark.asyncio
+async def test_failed_and_skipped_loo_still_refresh_the_table_once(batch):
+    await kg.run_kinetics_fitting()
+    expected = batch.get_fitting_results()
+    await kg.run_steady_state_fitting()
+    assert batch.fit_params_kinetics_all.empty
+
+    def applicable(fit):
+        if fit is batch.fittings["wt - imd"]:
+            raise ValueError("bad mask")
+        return True
+
+    with (
+        patch.object(batch, "get_fitting_results", wraps=batch.get_fitting_results) as refresh,
+        patch.object(_uncertainty, "_loo_applicable", applicable),
+        patch.object(batch.fittings["other"], "calc_leave_one_out_errors", side_effect=RuntimeError("refit failed")),
+    ):
+        rows = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
+    assert [row["status"] for row in rows] == ["skipped", "failed"]
+    refresh.assert_called_once_with()
+    pd.testing.assert_frame_equal(batch.fit_params_kinetics_all, expected)
+
+
+@pytest.mark.asyncio
+async def test_invalid_active_fit_does_not_hide_other_results_during_table_refresh(batch):
+    await kg.run_kinetics_fitting()
+    before = batch.get_fitting_results()
+    batch.fittings["wt - imd"].assoc_lst[0][0] += 1
+    with pytest.warns(UserWarning, match="combined.*wt - imd"):
+        first, other = await kg.calc_rss_errors()
+    assert first["status"] == "failed" and other["status"] == "completed"
+    pd.testing.assert_frame_equal(batch.fit_params_kinetics_all, before)
 
 
 def break_first_classifier(monkeypatch, analysis):
