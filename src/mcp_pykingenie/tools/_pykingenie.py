@@ -1609,7 +1609,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
             f"Valid models: {valid_models}."
         )
 
-    outcomes = _qc.submit(
+    outcomes, table_warning = _qc.submit(
         PY_KINETICS, "steady_state", force, datasets=datasets,
         fitting_model=steady_state_model,
         fit_sigma=fit_sigma,
@@ -1618,7 +1618,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     message = f"Steady-state fitting submitted with model: {steady_state_model}"
     if steady_state_model == "two_to_one":
         message += ", fit sigma: {}".format(fit_sigma)
-    return _qc.response(message + ".", outcomes, structured)
+    return _qc.response(message + ".", outcomes, structured, table_warning=table_warning)
 
 
 @mcp.tool()
@@ -1713,7 +1713,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     if fitting_model == "two_to_one_heterogeneous_ligand":
         Kd1_values, Kd2_values = validate_grids(Kd1_values, Kd2_values)
 
-    outcomes = _qc.submit(
+    outcomes, table_warning = _qc.submit(
         PY_KINETICS, "kinetics", force, datasets=datasets,
         fitting_model=fitting_model,
         fitting_region=fitting_region,
@@ -1738,7 +1738,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     if fitting_model == "one_to_one_if":
         base_message += f", fit signal ratio: {fit_signal_ratio}"
 
-    return _qc.response(base_message.strip() + ".", outcomes, structured)
+    return _qc.response(base_message.strip() + ".", outcomes, structured, table_warning=table_warning)
 
 @mcp.tool()
 async def calc_leave_one_out_errors(

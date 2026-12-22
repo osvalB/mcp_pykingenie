@@ -290,7 +290,12 @@ To rebuild specific samples after a sensor edit, pass their exact
 Use the same filter on ``run_kinetics_fitting`` or ``run_steady_state_fitting``
 to refit only those samples. The structured preparation response lists
 the newly generated samples under ``datasets`` and the other names under
-``retained_datasets``. See :ref:`selective-regeneration`.
+``retained_datasets``. If a stale fit prevents a selective refit from
+refreshing an existing combined kinetic table, the response still reports
+each requested fit's outcome. The message identifies the stale dataset.
+With ``structured=true``, the same warning appears in a top-level
+``warnings`` list, separate from the QC verdicts. This field is omitted
+when the refresh produces no warning. See :ref:`selective-regeneration`.
 
 The uncertainty verdict combines the available leave-one-out (LOO) and
 profile-RSS checks. Steady-state fitting calculates RSS intervals automatically.

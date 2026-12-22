@@ -1,13 +1,12 @@
 """Calculate uncertainty explicitly and read saved PyKinGenie evidence separately."""
 
-import warnings
 from copy import copy, deepcopy
 from math import isfinite
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.quality_checks import _loo_applicable
 
-from ._fit_state import family_view, stage_settings, verdict
+from ._fit_state import family_view, refresh_kinetic_table, stage_settings, verdict
 
 
 def _evidence(fit, method):
@@ -284,12 +283,7 @@ def calculate(analysis, names, method):
 
     # Even a skipped or failed attempt can activate a saved kinetic fit.
     # Refresh once on the full analyzer, including datasets outside this batch.
-    if hasattr(analysis, "fit_params_kinetics_all"):
-        try:
-            analysis.get_fitting_results()
-        except ValueError as exc:
-            # PyKinGenie preserves the old table when it detects a stale fit.
-            warnings.warn(f"Could not refresh the combined kinetic table. Previous table retained. {exc}", stacklevel=2)
+    refresh_kinetic_table(analysis)
     return rows
 
 

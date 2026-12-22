@@ -10,7 +10,7 @@ import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils.observations import observed_mask
 
-from ._fit_state import family_view, record_submission, stage_settings, verdict
+from ._fit_state import family_view, record_submission, refresh_kinetic_table, stage_settings, verdict
 from ._kd_grids import check_dose_bounds
 from ._uncertainty import posterror, record_calculation, uncertainty_message
 
@@ -160,12 +160,12 @@ def _dataset_warnings(names, caught):
     return reasons
 
 
-def submit(analysis, kind, force, datasets=None, **options):
-    """Limit refitting and replacement of saved results to the requested batch."""
+def submit(analysis, kind, force, datasets=None, **options) -> tuple[list[dict], str | None]:
+    """Return the selected fit reports and any warning from the shared table refresh."""
     if not analysis.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
     if datasets is None:
-        return _submit_batch(analysis, kind, force, options)
+        return _submit_batch(analysis, kind, force, options), None
     names = select_datasets(analysis, datasets)
     if not names:
         raise ToolError("No datasets selected. Specify at least one dataset or omit datasets to fit all.")
@@ -176,9 +176,7 @@ def submit(analysis, kind, force, datasets=None, **options):
     for name in names:
         analysis.postfit_qc_results.pop(name, None)
     analysis.postfit_qc_results.update(view.postfit_qc_results)
-    if hasattr(analysis, "fit_params_kinetics_all"):
-        analysis.get_fitting_results()
-    return reports
+    return reports, refresh_kinetic_table(analysis)
 
 
 def _submit_batch(analysis, kind, force, options):
@@ -261,7 +259,7 @@ def _submit_batch(analysis, kind, force, options):
     return reports
 
 
-def response(message, reports, structured):
+def response(message, reports, structured, *, table_warning=None):
     """Show fit status and the separate PyKinGenie verdict for every dataset."""
     lines = [message]
     for row in reports:
@@ -279,8 +277,15 @@ def response(message, reports, structured):
             for entry in row["exclusion_details"]:
                 line += f" Excluded trace {entry['trace']} ({entry['reason']})."
         lines.append(line)
+    if table_warning:
+        lines.append(f"Warning — {table_warning}")
     message = "\n".join(lines)
-    return {"message": message, "datasets": json_value(reports)} if structured else message
+    if not structured:
+        return message
+    result = {"message": message, "datasets": json_value(reports)}
+    if table_warning:
+        result["warnings"] = [table_warning]
+    return result
 
 
 def _unavailable(label, reason):

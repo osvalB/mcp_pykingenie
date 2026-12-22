@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
@@ -79,6 +80,71 @@ async def test_mcp_rebuild_and_refit_after_sensor_edit_preserves_other_results(s
     assert kg.get_leave_one_out_results(datasets=["first"]) == []
     kg.delete_sensors("first", ["A1 - H1"])
     assert analysis.fittings_names == ["second"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["kinetics", "steady_state"])
+@pytest.mark.parametrize("structured", [True, False])
+async def test_stale_neighbor_warns_without_hiding_selective_refit(samples, kind, structured):
+    analysis = kg.PY_KINETICS
+    await kg.run_kinetics_fitting()
+    await kg.calc_rss_errors(datasets=["second"])
+    assert kg.get_rss_results(datasets=["second"])
+    previous = analysis.get_fitting_results()
+    first = analysis.fittings["first"]
+    verdict = analysis.postfit_qc_results["first"]
+    original = first.assoc_lst[0][0]
+    first.assoc_lst[0][0] += 1
+
+    options = {"datasets": ["second"], "structured": structured}
+    if kind == "kinetics":
+        options["fitting_region"] = "association"
+    async with Client(mcp) as client:
+        with pytest.warns(UserWarning, match="combined kinetic table.*first") as caught:
+            result = await client.call_tool(f"run_{kind}_fitting", options)
+            assert not result.is_error, result.content
+
+    [warning] = [str(w.message) for w in caught if "combined kinetic table" in str(w.message)]
+    assert "Previous table retained" in warning
+    pd.testing.assert_frame_equal(analysis.fit_params_kinetics_all, previous)
+    assert analysis.fittings["first"] is first and analysis.postfit_qc_results["first"] is verdict
+    [current] = kg.get_qc_results(kind=kind, datasets=["second"], detail="full")
+    assert current["fit_status"] == "converged"
+    qc = current["submission"]["postfit"]
+    assert qc == analysis.postfit_qc_results["second"]
+    assert warning not in str(current)
+    if kind == "kinetics":
+        assert current["submission"]["settings"]["fitting_region"] == "association"
+        assert not kg.get_rss_results(datasets=["second"])
+    else:
+        assert kg.get_rss_results(datasets=["second"], kind="steady_state")
+        assert kg.get_rss_results(datasets=["second"], kind="kinetics")
+    if structured:
+        response = result.structured_content["result"]
+        assert response["warnings"] == [warning]
+        [row] = response["datasets"]
+        assert row["Dataset"] == "second" and row["fit_status"] == "converged"
+        assert row["postfit"] == qc
+        message = response["message"]
+    else:
+        message = result.content[0].text
+    assert message.count(warning) == 1
+    assert f"second — Fit converged. Post-fit QC = {qc['flag']}" in message
+
+    first.assoc_lst[0][0] = original
+    recovered = await kg.run_steady_state_fitting(datasets=["second"], structured=True)
+    assert "warnings" not in recovered and warning not in recovered["message"]
+    assert set(analysis.fit_params_kinetics_all["Name"]) == {"first"}
+
+
+@pytest.mark.asyncio
+async def test_selective_refit_does_not_create_a_combined_table(samples):
+    analysis = kg.PY_KINETICS
+    await kg.run_kinetics_fitting()
+    analysis.fittings["first"].assoc_lst[0][0] += 1
+    result = await kg.run_kinetics_fitting(datasets=["second"], structured=True)
+    assert result["datasets"][0]["fit_status"] == "converged"
+    assert "warnings" not in result and not hasattr(analysis, "fit_params_kinetics_all")
 
 
 @pytest.mark.asyncio

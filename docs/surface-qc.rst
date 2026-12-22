@@ -230,6 +230,14 @@ to any subsequent uncertainty calculations as well. Omitting ``datasets``
 during preparation replaces the entire selection. Omitting it when fitting
 or calculating uncertainty runs the tool on all prepared datasets.
 
+If a Python caller has requested the combined kinetic table, a selective
+kinetic or steady-state refit refreshes it across all active kinetic fits.
+For example, a direct Python edit to B can make its saved fit stale while
+a refit of A still converges. In that case, the server saves A's new fit
+and QC verdict and warns that the previous table was retained. The table
+may still show A's old parameters. Read A's fit status from the response
+and restore or refit B before using the combined table again.
+
 Client compatibility
 --------------------
 

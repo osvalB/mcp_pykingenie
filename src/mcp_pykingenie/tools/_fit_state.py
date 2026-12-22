@@ -1,5 +1,6 @@
 """Keep the latest submission separate from PyKinGenie's archive of successful fits."""
 
+import warnings
 from copy import copy
 from dataclasses import asdict, dataclass, field
 
@@ -51,6 +52,20 @@ def publish_preparation(analysis, staged):
     analysis.postfit_qc_results.update(staged.postfit_qc_results)
     if hasattr(staged, "fit_params_kinetics_all"):
         analysis.fit_params_kinetics_all = staged.fit_params_kinetics_all
+
+
+def refresh_kinetic_table(analysis) -> str | None:
+    """Refresh an existing table after a batch, keeping its outcomes available."""
+    if not hasattr(analysis, "fit_params_kinetics_all"):
+        return None
+    try:
+        analysis.get_fitting_results()
+    except ValueError as exc:
+        # PyKinGenie validates all active fits before replacing the old table.
+        message = f"Could not refresh the combined kinetic table. Previous table retained. {exc}"
+        warnings.warn(message, stacklevel=3)
+        return message
+    return None
 
 
 def record_submission(analysis, kind, qc_config):
