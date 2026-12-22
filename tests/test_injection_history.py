@@ -1,5 +1,6 @@
 """Check single-cycle selection against PyKinGenie using the complete injection table."""
 
+import json
 from copy import copy, deepcopy
 from pathlib import Path
 
@@ -99,12 +100,52 @@ def test_filtered_preparation_keeps_unlabelled_history_for_validation(injections
         kg.initiate_fitting_datasets(rows, datasets=["AE.A244"])
 
 
-def test_filtered_preparation_ignores_unlabelled_rows_from_unrelated_cycles(injections):
+@pytest.mark.parametrize("selected", [False, True])
+def test_filtered_preparation_ignores_unlabelled_rows_from_unrelated_cycles(injections, selected):
     for row in injections:
         row["Cycle_ID"] = 0
-    unrelated = dict(injections[0], Cycle_ID=1, Select=False, SampleID="")
+    unrelated = dict(injections[0], Cycle_ID=1, Select=selected, SampleID="")
     rows = kg.prepare_sample_rows([unrelated, *injections], datasets=["AE.A244"])
-    assert len(rows) == len(injections)
+    assert rows == kg.prepare_sample_rows(injections) and unrelated["Select"] is selected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_selective_preparation_rejects_unidentified_selected_dose_before_replacing_results(injections, explicit):
+    if explicit:
+        for row in injections:
+            row["Cycle_ID"] = 0
+    kg.initiate_fitting_datasets(injections)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    await kg.calc_leave_one_out_errors()
+    await kg.calc_rss_errors()
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    qc = kg.get_qc_results(detail="full")
+    loo = kg.get_leave_one_out_results(detail="full")
+    rss = kg.get_rss_results()
+    assert qc and loo and rss and injections[0][DOSE] > 0
+
+    rows = [dict(injections[0], SampleID="other", Sensor="stale"), *injections]
+    del rows[1]["SampleID"]
+    async with Client(mcp) as client:
+        for table in (rows, json.dumps(rows)):
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": table, "datasets": ["AE.A244"]})
+            assert result.is_error
+            message = result.content[0].text
+            assert "Sample row 2" in message and "SampleID" in message and "AE.A244" in message
+            assert "excluded injection" not in message
+            assert kg.PY_KINETICS.fittings["AE.A244"] is fit
+            assert kg.get_qc_results(detail="full") == qc
+            assert kg.get_leave_one_out_results(detail="full") == loo and kg.get_rss_results() == rss
+
+
+@pytest.mark.parametrize("value", [None, "  ", 42])
+def test_filtered_unidentified_selected_injection_keeps_its_original_position(injections, value):
+    injections[3]["SampleID"] = value
+    before = deepcopy(injections)
+    with pytest.raises(ToolError, match=r"Sample row 4.*SampleID.*AE\.A244"):
+        kg.initiate_fitting_datasets(injections, datasets=["AE.A244"])
+    assert injections == before
 
 
 def test_selective_regeneration_preserves_excluded_injection_history(injections):

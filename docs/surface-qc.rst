@@ -187,6 +187,11 @@ If a later LOO retry fails, check ``posterror.calculations.loo``. A
 of 1 mean the estimates came from the first calculation. Report the failed
 retry separately, even if the combined verdict passes.
 
+LOO can record failed refits without producing usable estimates. If a retry
+returns no records, ``retained_omissions_only`` indicates that QC still uses
+the earlier omission records to assess coverage. In that case, report the
+coverage and its source snapshot without quoting LOO estimates.
+
 Snapshot IDs count attempts within one dataset and fit family. The
 method-specific readers keep those IDs, so the LOO history in this example
 contains snapshots 1 and 3. Snapshots keep assessments in memory. Save the
@@ -202,6 +207,10 @@ Rebuild selected datasets
 When an edit clears datasets, the tool lists their names. A joint fit is
 cleared if any of its source sensors changes. You can still read the fits,
 uncertainty estimates and QC history for unaffected datasets.
+If another fit is stale and the server cannot refresh the combined kinetic
+table after an edit, it clears the table and reports the reason. This keeps
+deleted datasets out of the table. Restore or refit the stale dataset before
+using the combined table again.
 
 For example, if only sample A needs to be rebuilt, use the following
 arguments for ``initiate_fitting_datasets`` and then for
@@ -221,8 +230,11 @@ missing sample rejects the request before any dataset is replaced.
 Row numbers in validation errors start at 1 in the original sample table.
 For example, if the first injection of sample A is on row 25, an invalid
 dose is reported as ``Sample row 25 (A)`` even when rebuilding only A.
-Correct that row in ``sample_info`` and retry. The server skips rows for
-other samples during selective validation.
+Correct that row in ``sample_info`` and retry. The server skips rows explicitly
+assigned to other samples. If an injection lacks a valid ``SampleID``, the
+server checks whether it could belong to a requested cycle. If so, preparation
+stops before replacing any results. This applies even to a selected first
+dose, since dropping it could change the starting occupancy.
 
 Check the preview for A. The other datasets appear in
 ``retained_datasets`` and keep both fit families. Pass ``datasets=["A"]``

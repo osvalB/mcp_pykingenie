@@ -26,6 +26,18 @@ async def test_example_reports_both_calculations_and_combined_verdict(capsys):
 
 
 @pytest.mark.asyncio
+async def test_example_distinguishes_loo_coverage_from_estimates(monkeypatch, capsys):
+    def failed_retry(fit):
+        return {"status": "failed", "previous_evidence_retained": True, "retained_omissions_only": True}
+
+    monkeypatch.setattr(_uncertainty, "_calculate_loo", failed_retry)
+    output = await run_example(capsys)
+    assert "Earlier LOO omission diagnostics were retained. No usable LOO estimates." in output
+    assert "Earlier LOO estimates were retained" not in output
+    assert "RSS — completed." in output
+
+
+@pytest.mark.asyncio
 async def test_example_reports_inapplicable_loo_and_incomplete_rss(monkeypatch, capsys):
     analyzer = type(kg.PY_KINETICS)
     profile = analyzer.calculate_asymmetric_error

@@ -178,7 +178,8 @@ def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | 
     if known and not any(cycle[0] == name for cycle in cycles):
         return None
 
-    prefix = f"{prefix}: excluded injection in a selected cycle"
+    label = "excluded injection" if sample is not None else "injection"
+    prefix = f"{prefix}: {label} in a selected cycle"
     sensor = row.get("Sensor")
     if not isinstance(sensor, str) or not sensor.strip():
         raise ValueError(f"{prefix}: Sensor must not be empty.")
@@ -252,17 +253,13 @@ def _check_measurement(row, index, step, measurement_rows):
 
 
 def _include_sample_row(row, requested):
-    """Keep unidentified exclusions until their acquisition can be checked."""
+    """Keep unidentified injections until their acquisition can be checked."""
     if not isinstance(row, dict):
         return False
     sample = _sample_id(row)
     if sample is not None:
         return sample in requested
-    if row.get("Select") is False:
-        return True
-    # Even a selected zero-dose reference contributes only to cycle history.
-    probe = row.copy()
-    return row.get("Select") is True and _normalize_dose(probe) is not None and probe[_DOSE_COLUMN] == 0
+    return type(row.get("Select")) is bool
 
 
 def prepare_sample_rows(
@@ -321,6 +318,12 @@ def prepare_sample_rows(
         cycle = row.get("Cycle_ID")
         if "Cycle_ID" in row and (pd.isna(cycle) or (isinstance(cycle, str) and not cycle.strip())):
             row["Cycle_ID"] = None
+        if datasets is not None and sample_id is None:
+            # Validate the acquisition against the requested cycles below.
+            # An unidentified row must never supply a trace or define columns.
+            row["Select"] = False
+            normalized.append((index, prefix, row, False))
+            continue
         unit = _normalize_dose(row)
         if row["Select"] and unit is None:
             raise ValueError(f"{prefix}: {_DOSE_REQUIREMENT}")
@@ -1441,7 +1444,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     preserves cycle history so the model can fit the initial occupancy after
     a gap. Even excluded injections in a selected cycle require a finite,
     nonnegative concentration. Use zero only for a known zero dose.
-    Keep SampleID on excluded injections and zero-dose references. If an
+    Keep SampleID on all injections, including excluded rows and zero-dose
+    references. Selective preparation checks unidentified injections against
+    the requested cycles before discarding unrelated rows. If an
     acquisition uses explicit Cycle_ID values, supply them on its excluded
     rows too. You can omit Cycle_ID throughout an inferred series.
     Only selected positive doses contribute signals to the fit. For every

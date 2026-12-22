@@ -26,7 +26,9 @@ async def report_uncertainty(call, dataset):
         [attempt] = response["datasets"] if method == "LOO" else response
         reason = attempt.get("reason")
         print(f"{method} — {attempt['status']}." + (f" {reason}" if reason else ""))
-        if attempt.get("previous_evidence_retained"):
+        if attempt.get("retained_omissions_only"):
+            print("Earlier LOO omission diagnostics were retained. No usable LOO estimates.")
+        elif attempt.get("previous_evidence_retained"):
             print(f"Earlier {method} estimates were retained.")
 
     [row] = await call("get_qc_results", kind="kinetics", stage="posterror", datasets=selection)

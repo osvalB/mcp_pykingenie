@@ -150,7 +150,9 @@ its measured signals from the fit. Every injection in a selected cycle needs
 a finite, nonnegative concentration, including the first injection and any
 linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
 
-Keep ``SampleID`` on excluded injections and zero-dose references. If the
+Keep ``SampleID`` on every injection, including excluded rows and zero-dose
+references. When rebuilding specific samples, the server also checks
+unidentified rows that could belong to a requested cycle. If the
 recorded series uses explicit ``Cycle_ID`` values, keep those identifiers
 on its excluded rows too. A missing or blank identifier could hide the
 first dose or reference and change the starting occupancy. Preparation
