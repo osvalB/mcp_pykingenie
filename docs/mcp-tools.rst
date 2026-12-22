@@ -105,11 +105,20 @@ Experiment Inspection
 Data Processing
 ---------------
 
+Experiment and reference sensor selectors match exact names first.
+Positions start at 1. Zero and negative positions cannot select a sensor
+or experiment from the end of the list.
+
 Editing or deleting a sensor clears each fitting dataset that uses it, including
 both fit types, uncertainty estimates and QC results. This includes joint fits
 across experiments and sensors linked by explicit single-cycle injection history.
 Replacing an experiment clears fits that used its original sensors. Adding a
 copy or an average preserves the existing fits.
+
+If a stale fit prevents PyKinGenie from refreshing a previously requested
+combined kinetic table after an edit, the server clears the table so it
+cannot show deleted results. The response identifies the affected datasets
+and the stale fit. Other fits and their QC history remain available.
 
 Select each physical measurement only once within a ``SampleID``. The
 server identifies it by experiment, sensor and acquisition step. Changing
@@ -132,7 +141,7 @@ The three spellings of micromolar require no rescaling. Missing, ambiguous
 or unsupported units on a required row stop preparation and preserve existing fits.
 
 Set ``trim_time`` to a finite, nonnegative number of seconds. Zero keeps
-all points. A negative value, NaN or infinity stops preparation before
+all points. A boolean, negative value, NaN or infinity stops preparation before
 any existing fits or uncertainty results are replaced.
 
 To omit an injection from a single-cycle fit, keep its row in the sample table
@@ -340,8 +349,8 @@ The ``snapshot_id`` counts calculations in order for each dataset and fit
 family. Submitting a new fit starts a new history for that family.
 ``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
 return only their own method's snapshots. If a failed retry keeps earlier
-estimates, ``retained_snapshot_id`` identifies the calculation that produced
-them. See :ref:`qc-history` for an example comparing thresholds and verdicts.
+evidence, ``retained_snapshot_id`` identifies the calculation that produced
+it. See :ref:`qc-history` for an example comparing thresholds and verdicts.
 
 If the uncertainty classifier raises an error for one dataset, its verdict
 is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
@@ -371,8 +380,13 @@ counts as a new success. Call
 ``summary`` and ``omissions`` with the latest ``calculation``. Its
 ``previous_evidence_retained`` flag indicates whether earlier results were
 kept. When available, ``calculation.retry_omissions`` lists the individual
-refits from the failed attempt. With no earlier estimates, the first failed
-attempt's diagnostics remain in ``omissions``.
+refits from the failed attempt.
+
+If no attempt has produced usable estimates, QC uses the latest omission
+records to assess coverage. If a retry raises an exception or returns no
+records, ``calculation.retained_omissions_only`` is true when those earlier
+diagnostics remain available. ``retained_snapshot_id`` identifies their
+source. A later attempt with new omission records replaces that coverage.
 
 PyKinGenie needs at least two usable refits to estimate a parameter.
 When at least one parameter has an estimate, the new calculation replaces

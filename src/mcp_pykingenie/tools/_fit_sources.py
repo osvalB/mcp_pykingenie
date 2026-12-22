@@ -1,5 +1,6 @@
 """Track which experiment sensors contributed to each generated surface dataset."""
 
+import warnings
 from contextlib import contextmanager
 
 
@@ -17,8 +18,8 @@ def record_sources(analysis, table):
         analysis.fittings[name]._mcp_sources = frozenset(zip(rows["Experiment"], rows["Sensor"], strict=True))
 
 
-def invalidate_fits(analysis, experiments, sensors=None):
-    """Discard entire dependent fits, including their saved results and QC."""
+def invalidate_fits(analysis, experiments, sensors=None) -> list[str]:
+    """Discard dependent fits and report changes, including any stale cache."""
     removed = [
         name
         for name, fit in analysis.fittings.items()
@@ -27,35 +28,45 @@ def invalidate_fits(analysis, experiments, sensors=None):
             for exp, sensor in getattr(fit, "_mcp_sources", ())
         )
     ]
-    if removed:
-        for name in removed:
-            del analysis.fittings[name]
-            analysis.postfit_qc_results.pop(name, None)
-        analysis.fittings_names = list(analysis.fittings)
-        if hasattr(analysis, "fit_params_kinetics_all"):
+    if not removed:
+        return []
+    for name in removed:
+        del analysis.fittings[name]
+        analysis.postfit_qc_results.pop(name, None)
+    analysis.fittings_names = list(analysis.fittings)
+    notices = [f"Fitting datasets were cleared ({', '.join(removed)})."]
+    if hasattr(analysis, "fit_params_kinetics_all"):
+        try:
             analysis.get_fitting_results()
-    return removed
+        except ValueError as exc:
+            # The old table contains deleted results. Keep the request for a
+            # table so PyKinGenie repopulates it on the next successful refresh.
+            analysis.fit_params_kinetics_all = analysis.fit_params_kinetics_all.iloc[:0].copy()
+            message = f"Cleared the combined kinetic table because it could not be refreshed. {exc}"
+            warnings.warn(message, stacklevel=2)
+            notices.append(f"Warning — {message}")
+    return notices
 
 
-def cleared_message(removed):
-    """Name the datasets an agent may need to regenerate after an edit."""
-    return f" Fitting datasets were cleared ({', '.join(removed)})." if removed else ""
+def edit_message(notices):
+    """Append invalidation notices only when an edit affected fitted data."""
+    return " " + " ".join(notices) if notices else ""
 
 
 @contextmanager
 def sensor_edits(analysis, name, inplace):
     """Identify original sensors actually edited by a PyKinGenie preprocessing call."""
     experiment = analysis.experiments[name]
-    removed = []
+    notices = []
     if not inplace or not analysis.fittings:
-        yield experiment, removed
+        yield experiment, notices
         return
 
     # PyKinGenie 1.1 replaces individual step arrays, sometimes renaming the
     # sensor too. Keep references only. Skipped sensors retain all their steps.
     before = {sensor: tuple(steps) for sensor, steps in zip(experiment.sensor_names, experiment.ys, strict=True)}
     try:
-        yield experiment, removed
+        yield experiment, notices
     finally:
         after = dict(zip(experiment.sensor_names, experiment.ys, strict=True))
         changed = {
@@ -66,4 +77,4 @@ def sensor_edits(analysis, name, inplace):
             or any(old is not new for old, new in zip(steps, after[sensor], strict=True))
         }
         if changed:
-            removed.extend(invalidate_fits(analysis, {name}, changed))
+            notices.extend(invalidate_fits(analysis, {name}, changed))

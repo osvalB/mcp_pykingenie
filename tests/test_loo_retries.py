@@ -203,6 +203,39 @@ async def test_first_failed_loo_keeps_diagnostics_and_never_restores_an_older_fi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [True, False])
+async def test_loo_retry_without_records_identifies_retained_coverage(prepared, interrupted):
+    await kg.run_kinetics_fitting(fitting_region="association")
+    fit = prepared.fittings["wt - imd"]
+    for usable in (0, 1):
+        # New omission records replace old coverage when neither attempt
+        # provided enough refits to estimate a parameter.
+        with refit_limit(usable):
+            [source] = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
+        assert source["status"] == "failed" and not source["previous_evidence_retained"]
+        assert "retained_snapshot_id" not in source
+        [original] = kg.get_leave_one_out_results(detail="full")
+        assert sum(row["Status"] == "success" for row in original["omissions"]) == usable
+        for raises in (interrupted, not interrupted):
+            error = RuntimeError("refits aborted") if raises else None
+            with patch.object(fit, "calc_leave_one_out_errors", return_value=None, side_effect=error):
+                response = await kg.calc_leave_one_out_errors(structured=True)
+            [retry] = response["datasets"]
+            assert retry["status"] == "failed" and retry["previous_evidence_retained"]
+            assert retry["retained_omissions_only"] and retry["retained_snapshot_id"] == source["snapshot_id"]
+            assert "Previous LOO omission diagnostics retained" in response["message"]
+            assert "Previous LOO results retained" not in response["message"]
+            assert "retry_omissions" not in retry and "omission_counts" not in retry
+            assert retry["posterror"]["flag"] == source["posterror"]["flag"] == "fail"
+            assert retry["posterror"]["checks"] == source["posterror"]["checks"]
+            fit.restore_fit_result(fit.active_fit_result)
+            [saved] = kg.get_leave_one_out_results(detail="full")
+            assert saved["summary"] == original["summary"] and saved["omissions"] == original["omissions"]
+            assert saved["calculation"]["retained_omissions_only"]
+            assert saved["snapshots"][-1]["retained_snapshot_id"] == source["snapshot_id"]
+
+
+@pytest.mark.asyncio
 async def test_exception_after_failed_retry_does_not_reuse_old_failure_details(prepared):
     await kg.run_kinetics_fitting(fitting_region="association")
     await kg.calc_leave_one_out_errors()

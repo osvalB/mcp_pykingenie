@@ -1,10 +1,13 @@
 """Check which fitted datasets survive changes to surface experiments."""
 
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 import pytest
+from mcp import Client
 
+from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _exports as exports
 from mcp_pykingenie.tools import _pykingenie as kg
 
@@ -21,6 +24,83 @@ def experiments():
     return [
         dict(row, SampleID=row["Experiment"]) for row in kg.obtain_sample_info_table() if row["SampleID"] == "wt - imd"
     ]
+
+
+@pytest.mark.asyncio
+async def test_invalid_positions_cannot_edit_an_experiment_or_clear_its_results(experiments):
+    kg.initiate_fitting_datasets(experiments)
+    await kg.run_kinetics_fitting()
+    await kg.calc_leave_one_out_errors()
+    analysis = kg.PY_KINETICS
+    before = kg.get_fitting_parameters(), kg.get_leave_one_out_results()
+    sensors = {name: list(exp.sensor_names) for name, exp in analysis.experiments.items()}
+    async with Client(mcp) as client:
+        for index in ("0", "-1"):
+            for tool in (
+                "align_association",
+                "align_dissociation",
+                "inter_step_correction",
+                "subtract_reference",
+                "average_sensors",
+                "delete_sensors",
+            ):
+                result = await client.call_tool(tool, {"experiment_id": index})
+                assert "not found" in result.content[0].text, (tool, result.content)
+            result = await client.call_tool("subtract_reference", {"experiment_id": "first", "reference_sensor": index})
+            assert "not found" in result.content[0].text
+            with pytest.raises(KeyError, match="not found"):
+                kg.list_experiment_attributes(index)
+    assert {name: exp.sensor_names for name, exp in analysis.experiments.items()} == sensors
+    assert (kg.get_fitting_parameters(), kg.get_leave_one_out_results()) == before
+
+
+def test_exact_numeric_names_take_precedence_over_positions(experiments):
+    kg.import_octet_experiment_base(folder=FOLDER, exp_name="0")
+    exp = kg.PY_KINETICS.experiments["0"]
+    kg.average_sensors("0", ["H1"], sensor_output_name="0")
+    assert "0" in exp.sensor_names
+    assert kg.resolve_experiment_name("0") == "0"
+    assert kg.resolve_experiment_name("1") == "first"
+    assert kg.resolve_experiment_name("2") == "second"
+    assert "Reference sensor '0' subtracted" in kg.subtract_reference("0", ["A1"], reference_sensor="0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, arguments",
+    [
+        ("delete_sensors", {"experiment_id": "second", "list_of_sensor_names": ["A1 - H1"]}),
+        ("align_association", {"experiment_id": "second", "sensor_names": ["A1 - H1"]}),
+        ("delete_experiment", {"experiment_ids": "second"}),
+    ],
+)
+async def test_edit_with_stale_neighbor_reports_success_and_clears_obsolete_table(experiments, tool, arguments):
+    kg.initiate_fitting_datasets(experiments)
+    await kg.run_kinetics_fitting()
+    await kg.calc_leave_one_out_errors()
+    analysis = kg.PY_KINETICS
+    assert set(analysis.get_fitting_results()["Name"]) == {"first", "second"}
+    first = analysis.fittings["first"]
+    original = first.assoc_lst[0][0]
+    qc = deepcopy(analysis.postfit_qc_results["first"])
+    loo = kg.get_leave_one_out_results()
+    first.assoc_lst[0][0] += 1
+    async with Client(mcp) as client:
+        with pytest.warns(UserWarning, match="combined kinetic table.*first"):
+            result = await client.call_tool(tool, arguments)
+            assert not result.is_error, result.content
+    text = result.content[0].text
+    assert "Fitting datasets were cleared (second)" in text
+    assert "combined kinetic table" in text and "first" in text
+    if tool == "delete_sensors":
+        assert "A1 - H1" not in analysis.experiments["second"].sensor_names
+    assert analysis.fittings == {"first": first}
+    assert analysis.fittings_names == ["first"]
+    assert analysis.postfit_qc_results == {"first": qc}
+    assert analysis.fit_params_kinetics_all.empty
+    first.assoc_lst[0][0] = original
+    assert kg.get_leave_one_out_results() == [row for row in loo if row["Name"] == "first"]
+    assert set(analysis.get_fitting_results()["Name"]) == {"first"}
 
 
 @pytest.mark.asyncio
