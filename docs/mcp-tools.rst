@@ -140,6 +140,15 @@ and set ``Select`` to false. This preserves the injection order while excluding
 its measured signals from the fit. Every injection in a selected cycle needs
 a finite, nonnegative concentration, including the first injection and any
 linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
+
+Keep ``SampleID`` on excluded injections and zero-dose references. If the
+recorded series uses explicit ``Cycle_ID`` values, keep those identifiers
+on its excluded rows too. A missing or blank identifier could hide the
+first dose or reference and change the starting occupancy. Preparation
+stops and identifies the row so you can correct it without losing existing
+results. You can still omit ``Cycle_ID`` throughout a series to let
+PyKinGenie identify the cycle from the recorded steps.
+
 For every injection in a selected cycle, ``Experiment`` must name a loaded
 experiment. Omit the field only if the server can identify the experiment
 unambiguously. A blank, null or unknown name on an excluded row could hide

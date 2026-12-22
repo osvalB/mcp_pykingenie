@@ -85,6 +85,28 @@ def test_leading_reference_does_not_create_a_restart(injections, selected):
     assert injections[0]["Select"] is selected
 
 
+@pytest.mark.parametrize("field,reference", [("SampleID", False), ("SampleID", True), ("Cycle_ID", False)])
+def test_filtered_preparation_keeps_unlabelled_history_for_validation(injections, field, reference):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    rows = [dict(injections[0], SampleID="other", Select=False), *injections]
+    if reference:
+        rows[1][DOSE] = 0
+    else:
+        rows[1]["Select"] = False
+    del rows[1][field]
+    with pytest.raises(ToolError, match=rf"Sample row 2.*{field}"):
+        kg.initiate_fitting_datasets(rows, datasets=["AE.A244"])
+
+
+def test_filtered_preparation_ignores_unlabelled_rows_from_unrelated_cycles(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    unrelated = dict(injections[0], Cycle_ID=1, Select=False, SampleID="")
+    rows = kg.prepare_sample_rows([unrelated, *injections], datasets=["AE.A244"])
+    assert len(rows) == len(injections)
+
+
 def test_selective_regeneration_preserves_excluded_injection_history(injections):
     kg.initiate_fitting_datasets(injections)
     injections[0]["Select"] = False
@@ -412,6 +434,100 @@ def test_unrelated_excluded_copy_does_not_conflict_with_selected_cycle(injection
     fit = kg.PY_KINETICS.fittings["AE.A244"]
     assert len(fit.assoc_lst) == len(injections)
     assert fit.initial_state_traces == ()
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("value", [None, "", "  ", 42])
+def test_excluded_injection_needs_sample_id_in_selected_cycle(injections, explicit, value):
+    if explicit:
+        for row in injections:
+            row["Cycle_ID"] = 0
+    injections[4].update(Select=False, SampleID=value)
+    del injections[4]["Experiment"]
+    with pytest.raises(ToolError, match="Sample row 5.*SampleID"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_missing_sample_on_zero_dose_reference_cannot_create_a_restart(injections):
+    injections[0][DOSE] = 0
+    del injections[0]["SampleID"]
+    with pytest.raises(ToolError, match="Sample row 1.*SampleID"):
+        kg.initiate_fitting_datasets(injections)
+
+
+def test_missing_sample_on_explicitly_linked_sensor_is_rejected(injections):
+    kg.align_association("carterra", sensor_names=["single_cycle"], in_place=False, new_names=True)
+    for row in injections:
+        row["Cycle_ID"] = "series"
+    other = kg.PY_KINETICS.experiments["carterra"].sensor_names[-1]
+    injections[0].update(Select=False, Sensor=other, SampleID="")
+    with pytest.raises(ToolError, match="Sample row 1.*SampleID"):
+        kg.initiate_fitting_datasets(injections)
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", np.nan])
+def test_excluded_injection_needs_cycle_id_in_explicit_acquisition(injections, value):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    injections[0].update(Select=False, Cycle_ID=value)
+    with pytest.raises(ToolError, match=r"Sample row 1.*AE\.A244.*Cycle_ID"):
+        kg.initiate_fitting_datasets(injections)
+
+
+@pytest.mark.asyncio
+async def test_missing_identifier_rejected_through_mcp_before_replacing_fit(injections):
+    for row in injections:
+        row["Cycle_ID"] = 0
+    kg.initiate_fitting_datasets(injections)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    analysis = kg.PY_KINETICS
+    fit = analysis.fittings["AE.A244"]
+    params = kg.get_fitting_parameters()
+    qc = deepcopy(analysis.postfit_qc_results)
+    assert params and qc
+    async with Client(mcp) as client:
+        for field in ("SampleID", "Cycle_ID"):
+            first = dict(injections[0], Select=False)
+            del first[field]
+            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": [first, *injections[1:]]})
+            assert result.is_error
+            assert "Sample row 1" in result.content[0].text and field in result.content[0].text
+            assert analysis.fittings["AE.A244"] is fit
+            assert kg.get_fitting_parameters() == params
+            assert analysis.postfit_qc_results == qc
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_missing_identifiers_in_different_acquisition_on_same_sensor_are_ignored(injections, explicit):
+    kg.PY_KINETICS.experiments["carterra"].df_steps.at[4, "Type"] = "BASELINE"
+    if explicit:
+        for row in injections[2:]:
+            row["Cycle_ID"] = 0
+    for row in injections[:2]:
+        row.update(Select=False, SampleID=None)
+    kg.initiate_fitting_datasets(injections)
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert len(fit.assoc_lst) == len(injections) - 2
+    assert fit.initial_state_traces == ()
+
+
+@pytest.mark.parametrize("change", [{"SampleID": None, "Cycle_ID": 1}, {"SampleID": "other"}, {"Sensor": "other"}])
+def test_missing_identifier_outside_selected_cycle_is_ignored(injections, change):
+    for row in injections[1:]:
+        row["Cycle_ID"] = 0
+    injections[0].update(Select=False, **change)
+    kg.initiate_fitting_datasets(injections)
+    assert kg.PY_KINETICS.fittings["AE.A244"].initial_state_traces == ()
+
+
+def test_explicit_cycle_does_not_require_ids_in_another_inferred_series(injections):
+    kg.PY_KINETICS.experiments["carterra"].df_steps.at[4, "Type"] = "BASELINE"
+    for row in injections[:2]:
+        row["Cycle_ID"] = 0
+    injections[1]["Select"] = False  # Its dissociation was replaced by the separating baseline.
+    injections[2]["Select"] = False
+    rows = kg.prepare_sample_rows(injections)
+    assert len(rows) == len(injections) and not rows[2]["Select"]
 
 
 @pytest.mark.asyncio

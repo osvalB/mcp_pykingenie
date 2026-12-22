@@ -124,16 +124,13 @@ def _validate_locations(row, columns, prefix):
             raise ValueError(f"{prefix}: {key} must be an integer of at least {minimum}.")
 
 
-def _cycle_scope(row):
-    """Group possible matches before resolving an excluded injection's step."""
-    cycle = row.get("Cycle_ID")
-    return row.get("SampleID"), cycle if pd.notna(cycle) else None
+def _sample_id(row):
+    sample = row.get("SampleID")
+    return sample if isinstance(sample, str) and sample.strip() else None
 
 
-def _cycle_key(name, row):
-    """Match PyKinGenie's cycle IDs and acquisition boundaries within a sample."""
-    if pd.notna(row.get("Cycle_ID")):
-        return name, row["Cycle_ID"]
+def _acquisition_key(name, row):
+    """Identify a recorded series independently of the user-supplied cycle ID."""
     find_start = getattr(PY_KINETICS.experiments[name], "_association_cycle_start", None)
     if find_start is None:
         return None
@@ -141,10 +138,27 @@ def _cycle_key(name, row):
     return (name, row["Sensor"], start) if start is not None else None
 
 
+def _index_selected_cycle(selected, row):
+    """Keep explicit links and physical acquisitions for checking incomplete history."""
+    name = row["Experiment"]
+    sample = row["SampleID"]
+    cycle = row.get("Cycle_ID")
+    acquisition = _acquisition_key(name, row)
+    # Index both the named sample and an unnamed lookup for checking missing
+    # SampleIDs. Keep the declared IDs so incomplete rows can be rejected.
+    for owner in (sample, None):
+        if cycle is not None:
+            explicit = selected.setdefault((owner, cycle), {})
+            explicit.setdefault((name, cycle), set()).add((sample, cycle))
+        if acquisition is not None:
+            recorded = selected.setdefault((owner, None), {})
+            recorded.setdefault(acquisition, set()).add((sample, cycle))
+
+
 def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | None:
     """Resolve a verified history row to its step, or skip unrelated cycles."""
-    scope = _cycle_scope(row)
-    cycles = selected.get(scope)
+    sample, cycle_id = _sample_id(row), row.get("Cycle_ID")
+    cycles = selected.get((sample, cycle_id))
     if not cycles:
         return None
 
@@ -160,7 +174,7 @@ def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | 
         raise ValueError(f"{prefix}: Sensor must not be empty.")
     # Explicit IDs link sensors. An inferred cycle cannot cross a sensor or
     # experiment boundary, even when another sensor has the same step numbers.
-    if scope[1] is None and not any(
+    if cycle_id is None and not any(
         cycle[1] == sensor and (not known or cycle[0] == name) for cycle in cycles
     ):
         return None
@@ -187,8 +201,17 @@ def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | 
             f"Analyte_location={row['Analyte_location']}, Loading_location={row['Loading_location']}, "
             f"Replicate={row['Replicate']}."
         )
-    if not any(_cycle_key(candidate, row) in cycles for candidate in matches):
+    linked = set()
+    for candidate in matches:
+        key = (candidate, cycle_id) if cycle_id is not None else _acquisition_key(candidate, row)
+        linked.update(cycles.get(key, ()))
+    if not linked:
         return None  # A different acquisition on the same sensor.
+    if sample is None:
+        samples = ", ".join(sorted({owner for owner, _ in linked}))
+        raise ValueError(f"{prefix}: SampleID must be a nonempty string. This injection could belong to {samples}.")
+    if cycle_id is None and any(cycle is not None for _, cycle in linked):
+        raise ValueError(f"{prefix}: Cycle_ID is required because this acquisition uses explicit cycle IDs.")
     if len(matches) != 1 or ("Experiment" in row and not known):
         raise ValueError(f"{prefix}. Set Experiment to the name of a loaded experiment.")
     # An optional column supplied only on a relevant exclusion is still
@@ -216,6 +239,20 @@ def _check_measurement(row, index, step, measurement_rows):
         )
     if row["Select"]:
         measurement_rows[key] = index
+
+
+def _include_sample_row(row, requested):
+    """Keep unidentified exclusions until their acquisition can be checked."""
+    if not isinstance(row, dict):
+        return False
+    sample = _sample_id(row)
+    if sample is not None:
+        return sample in requested
+    if row.get("Select") is False:
+        return True
+    # Even a selected zero-dose reference contributes only to cycle history.
+    probe = row.copy()
+    return row.get("Select") is True and _normalize_dose(probe) is not None and probe[_DOSE_COLUMN] == 0
 
 
 def prepare_sample_rows(
@@ -259,21 +296,21 @@ def prepare_sample_rows(
         requested = set(datasets)
         # Filter by sample before validating traces. An unrelated, edited
         # sensor can be absent, and unselected injections still carry history.
-        numbered_rows = [
-            (index, row) for index, row in numbered_rows
-            if isinstance(row, dict) and isinstance(row.get("SampleID"), str) and row["SampleID"] in requested
-        ]
+        numbered_rows = [(index, row) for index, row in numbered_rows if _include_sample_row(row, requested)]
 
     normalized = []
     columns = set()
     for index, original in numbered_rows:
         prefix = f"Sample row {index}"
-        sample_id = original.get("SampleID") if isinstance(original, dict) else None
-        if isinstance(sample_id, str) and sample_id.strip():
+        sample_id = _sample_id(original) if isinstance(original, dict) else None
+        if sample_id is not None:
             prefix += f" ({sample_id})"
         if not isinstance(original, dict) or type(original.get("Select")) is not bool:
             raise ValueError(f"{prefix}: Select must be true or false.")
         row = original.copy()
+        cycle = row.get("Cycle_ID")
+        if "Cycle_ID" in row and (pd.isna(cycle) or (isinstance(cycle, str) and not cycle.strip())):
+            row["Cycle_ID"] = None
         unit = _normalize_dose(row)
         if row["Select"] and unit is None:
             raise ValueError(f"{prefix}: {_DOSE_REQUIREMENT}")
@@ -332,9 +369,7 @@ def prepare_sample_rows(
         experiment = PY_KINETICS.experiments[row["Experiment"]]
         step = experiment._association_step_index(row["Loading_location"], row["Analyte_location"], row["Replicate"])
         _check_measurement(row, index, step, measurement_rows)
-        cycle = _cycle_key(row["Experiment"], row)
-        if cycle is not None:
-            selected.setdefault(_cycle_scope(row), set()).add(cycle)
+        _index_selected_cycle(selected, row)
 
     if datasets is not None:
         missing = requested - {row["SampleID"] for _, _, row, _ in normalized if row["Select"]}
@@ -1426,6 +1461,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     preserves cycle history so the model can fit the initial occupancy after
     a gap. Even excluded injections in a selected cycle require a finite,
     nonnegative concentration. Use zero only for a known zero dose.
+    Keep SampleID on excluded injections and zero-dose references. If an
+    acquisition uses explicit Cycle_ID values, supply them on its excluded
+    rows too. You can omit Cycle_ID throughout an inferred series.
     Only selected positive doses contribute signals to the fit. For every
     injection in a selected cycle, including excluded rows, ``Experiment``
     must name a loaded experiment. Omit the field only if the experiment
