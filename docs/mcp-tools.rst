@@ -115,9 +115,12 @@ Select each physical measurement only once within a ``SampleID``. The
 server identifies it by experiment, sensor and acquisition step. Changing
 the dose, ``Smax_ID`` or ``Cycle_ID`` still refers to the same measurement.
 Distinct injections and replicates can share a dose. You can also reuse
-a measurement in a different dataset. Duplicate selections stop the entire
-preparation before any results change. The error identifies both input
-rows, the dataset, experiment and sensor.
+a measurement in a different dataset. To exclude an injection, change
+``Select`` on the original row. An excluded copy in a selected cycle can
+make the model interpret the same injection as an earlier dose. The server
+rejects both duplicate selections and conflicting selections before any
+results change. The error identifies both input rows, the dataset,
+experiment and sensor.
 
 When editing the sample table, give each row one concentration column
 named ``[Analyte] (unit)``. Replace ``unit`` with ``M``, ``mM``, ``μM``, ``µM``,

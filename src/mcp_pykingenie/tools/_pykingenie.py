@@ -138,18 +138,18 @@ def _cycle_key(name, row):
     return (name, row["Sensor"], start) if start is not None else None
 
 
-def _keep_exclusion(row, prefix, valid_dose, selected, columns):
-    """Retain only verified history for selected cycles, even across sensors."""
+def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | None:
+    """Resolve a verified history row to its step, or skip unrelated cycles."""
     scope = _cycle_scope(row)
     cycles = selected.get(scope)
     if not cycles:
-        return False
+        return None
 
     experiments = PY_KINETICS.experiments
     name = row.get("Experiment")
     known = isinstance(name, str) and bool(name.strip()) and name in experiments
     if known and not any(cycle[0] == name for cycle in cycles):
-        return False
+        return None
 
     prefix = f"{prefix}: excluded injection in a selected cycle for {row['SampleID']!r}"
     sensor = row.get("Sensor")
@@ -160,7 +160,7 @@ def _keep_exclusion(row, prefix, valid_dose, selected, columns):
     if scope[1] is None and not any(
         cycle[1] == sensor and (not known or cycle[0] == name) for cycle in cycles
     ):
-        return False
+        return None
 
     supplied = _LOCATION_DEFAULTS.keys() & row.keys()
     _validate_locations(row, columns, prefix)
@@ -170,15 +170,14 @@ def _keep_exclusion(row, prefix, valid_dose, selected, columns):
         raise ValueError(f"{prefix}: Sensor {sensor!r} was not found in the specified experiment.")
 
     # Validate the acquisition itself. Excluded steps can lack signal readings.
-    matches = []
+    matches = {}
     for candidate in candidates:
         try:
-            experiments[candidate]._association_step_index(
+            matches[candidate] = experiments[candidate]._association_step_index(
                 row["Loading_location"], row["Analyte_location"], row["Replicate"]
             )
         except (IndexError, KeyError, ValueError):
             continue
-        matches.append(candidate)
     if not matches:
         raise ValueError(
             f"{prefix}: no association step on Sensor {sensor!r} matches "
@@ -186,7 +185,7 @@ def _keep_exclusion(row, prefix, valid_dose, selected, columns):
             f"Replicate={row['Replicate']}."
         )
     if not any(_cycle_key(candidate, row) in cycles for candidate in matches):
-        return False  # A different acquisition on the same sensor.
+        return None  # A different acquisition on the same sensor.
     if len(matches) != 1 or ("Experiment" in row and not known):
         raise ValueError(f"{prefix}. Set Experiment to the name of a loaded experiment.")
     # An optional column supplied only on a relevant exclusion is still
@@ -196,8 +195,24 @@ def _keep_exclusion(row, prefix, valid_dose, selected, columns):
         raise ValueError(f"{prefix}: {min(missing)} is missing from the selected traces.")
     if not valid_dose:
         raise ValueError(f"{prefix}. {_DOSE_REQUIREMENT} Use zero only for a known reference.")
-    row["Experiment"] = matches[0]
-    return True
+    row["Experiment"], step = next(iter(matches.items()))
+    return step
+
+
+def _check_measurement(row, index, step, measurement_rows):
+    """Index selected steps first, then check retained history against them."""
+    # A zero location is a wildcard. Different selectors can resolve to the same step.
+    key = (row["SampleID"], row["Experiment"], row["Sensor"], step)
+    if key in measurement_rows:
+        first, second = sorted((measurement_rows[key], index))
+        conflict = "" if row["Select"] else " with conflicting selections (selected and excluded)"
+        raise ValueError(
+            f"Sample rows {first} and {second} for {row['SampleID']!r} refer to the same "
+            f"measurement in experiment {row['Experiment']!r} on sensor {row['Sensor']!r}{conflict}. "
+            "Remove the duplicate or assign it to a different SampleID."
+        )
+    if row["Select"]:
+        measurement_rows[key] = index
 
 
 def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None = None) -> list[dict[str, Any]]:
@@ -290,18 +305,9 @@ def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None =
                              "Set Experiment in the sample metadata.")
         row["Experiment"] = candidates[0]
 
-        # get_step_xy resolves both phases from the association step. A zero
-        # location acts as a wildcard, so different selectors can match it.
         experiment = PY_KINETICS.experiments[row["Experiment"]]
         step = experiment._association_step_index(row["Loading_location"], row["Analyte_location"], row["Replicate"])
-        key = (row["SampleID"], row["Experiment"], row["Sensor"], step)
-        if key in measurement_rows:
-            raise ValueError(
-                f"Sample rows {measurement_rows[key]} and {index} for {row['SampleID']!r} refer to the same "
-                f"measurement in experiment {row['Experiment']!r} on sensor {row['Sensor']!r}. "
-                "Remove the duplicate or assign it to a different SampleID."
-            )
-        measurement_rows[key] = index
+        _check_measurement(row, index, step, measurement_rows)
         cycle = _cycle_key(row["Experiment"], row)
         if cycle is not None:
             selected.setdefault(_cycle_scope(row), set()).add(cycle)
@@ -309,10 +315,15 @@ def prepare_sample_rows(sample_info: list[Any], *, conversions: Counter | None =
     if not measurement_rows:
         raise ValueError("Select at least one trace with a positive analyte concentration.")
     # Earlier omissions can depend on later selections. Preserve input order.
-    return [
-        row for _, prefix, row, valid_dose in normalized
-        if row["Select"] or _keep_exclusion(row, prefix, valid_dose, selected, columns)
-    ]
+    rows = []
+    for index, prefix, row, valid_dose in normalized:
+        if not row["Select"]:
+            step = _resolve_excluded_step(row, prefix, valid_dose, selected, columns)
+            if step is None:
+                continue
+            _check_measurement(row, index, step, measurement_rows)
+        rows.append(row)
+    return rows
 
 
 def current_hour_min_sec():
@@ -1389,8 +1400,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     positive integer. Omit a location or replicate column only in its entirety.
 
     Select each measurement only once per SampleID. The experiment, sensor
-    and resolved injection identify the measurement. Distinct replicates and
-    reuse across different SampleIDs are allowed.
+    and resolved injection identify the measurement. An excluded injection
+    in a selected cycle cannot duplicate a selected measurement. Distinct
+    replicates and reuse across different SampleIDs are allowed.
 
     Give each row one ``[Analyte] (unit)`` field. M, mM, μM, µM, uM, nM and
     pM are supported. Concentrations are converted to μM before preparation.
