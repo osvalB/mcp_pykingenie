@@ -1653,7 +1653,8 @@ async def calc_leave_one_out_errors(
     for individual checks. With one fitted curve, use calc_rss_errors instead.
     A retry that produces no new usable estimates is marked failed. Previous
     estimates for this kinetic fit remain available, and retained_snapshot_id
-    identifies the calculation that produced them.
+    identifies the calculation that produced them. Without usable estimates,
+    QC uses the latest available omission records for coverage.
     """
     selected = _qc.select_datasets(PY_KINETICS, datasets)
     rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
@@ -1668,7 +1669,9 @@ async def calc_leave_one_out_errors(
     for row in rows:
         message += f"\n{row['Dataset']} — LOO {row['status']}. "
         message += _uncertainty.uncertainty_message(row["posterror"])
-        if row.get("previous_evidence_retained"):
+        if row.get("retained_omissions_only"):
+            message += " Previous LOO omission diagnostics retained. No usable LOO estimates."
+        elif row.get("previous_evidence_retained"):
             message += " Previous LOO results retained."
         if row.get("reason") and row["reason"] not in row["posterror"]["reasons"]:
             message += f" {row['reason']}"
@@ -1688,8 +1691,10 @@ def get_leave_one_out_results(
     Full returns both tables, the last calculation outcome and the original
     uncertainty QC snapshots for each LOO calculation on this fit.
     When calculation.previous_evidence_retained is true, summary and omissions
-    describe the retained results. Read calculation.retry_omissions for any
-    individual refits from the failed attempt.
+    describe the retained results. If calculation.retained_omissions_only is
+    true, only omission diagnostics are available, with no usable estimates.
+    Read calculation.retry_omissions for individual refits from the failed
+    attempt.
     """
     if detail not in ("summary", "omissions", "full"):
         raise ToolError(f"Unknown leave-one-out detail {detail!r}.")

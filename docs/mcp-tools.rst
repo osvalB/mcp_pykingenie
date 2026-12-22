@@ -302,8 +302,8 @@ The ``snapshot_id`` counts calculations in order for each dataset and fit
 family. Submitting a new fit starts a new history for that family.
 ``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
 return only their own method's snapshots. If a failed retry keeps earlier
-estimates, ``retained_snapshot_id`` identifies the calculation that produced
-them.
+evidence, ``retained_snapshot_id`` identifies the calculation that produced
+it.
 
 If the uncertainty classifier raises an error for one dataset, its verdict
 is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
@@ -333,8 +333,13 @@ counts as a new success. Call
 ``summary`` and ``omissions`` with the latest ``calculation``. Its
 ``previous_evidence_retained`` flag indicates whether earlier results were
 kept. When available, ``calculation.retry_omissions`` lists the individual
-refits from the failed attempt. With no earlier estimates, the first failed
-attempt's diagnostics remain in ``omissions``.
+refits from the failed attempt.
+
+If no attempt has produced usable estimates, QC uses the latest omission
+records to assess coverage. If a retry raises an exception or returns no
+records, ``calculation.retained_omissions_only`` is true when those earlier
+diagnostics remain available. ``retained_snapshot_id`` identifies their
+source. A later attempt with new omission records replaces that coverage.
 
 PyKinGenie needs at least two usable refits to estimate a parameter.
 When at least one parameter has an estimate, the new calculation replaces

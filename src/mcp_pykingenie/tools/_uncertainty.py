@@ -121,13 +121,13 @@ def _usable_loo(summary):
 
 
 def _calculate_loo(fit):
-    """Replace the current LOO evidence only when the retry yields estimates."""
+    """Keep usable estimates or, in their absence, the latest omission records."""
     # The native LOO method replaces the snapshot at this key even when
     # every omission fails. Keep the independent pre-retry snapshot itself.
     key = fit.save_fit_result()
     previous = fit.fit_results[key]
-    retain = bool(_usable_loo(previous.get("df_fit_loo")))
-    failure = {"status": "failed", "previous_evidence_retained": retain}
+    has_estimates = bool(_usable_loo(previous.get("df_fit_loo")))
+    failure = {"status": "failed", "previous_evidence_retained": False}
     # PyKinGenie writes results in place. Clear the two LOO tables and
     # model-specific outputs (e.g. k_off_loo_mean) only on the active fit.
     # A successful rerun can legitimately reproduce every previous value.
@@ -149,20 +149,22 @@ def _calculate_loo(fit):
             failure["omission_counts"] = counts
             if counts.get("failed"):
                 failure["reason"] = f"{counts['failed']} of {len(omissions)} refits failed. " + failure["reason"]
-            if retain:
-                failure["retry_omissions"] = omissions
+            if not has_estimates:
+                # Fresh records now supply coverage, even if every refit failed.
+                return failure
+            failure["retry_omissions"] = omissions
         elif summary is None or summary.empty:
             failure["reason"] = "No leave-one-out estimates or omission records were returned."
-            fit.df_fit_loo = fit.df_fit_loo_details = None
-        if not retain:
-            # With no usable prior summary the new omissions are the only
-            # evidence for coverage and should stay available in the fitter.
-            return failure
 
     # Restore all model-specific LOO outputs, including individual rates.
     # calculate() saves this state back into the configuration history.
     fit.fit_results[key] = previous
     fit.restore_fit_result(key)
+    retained = _evidence(fit, "loo")
+    if has_estimates:
+        failure["previous_evidence_retained"] = True
+    elif retained is not None and not retained.empty:
+        failure.update(previous_evidence_retained=True, retained_omissions_only=True)
     return failure
 
 
