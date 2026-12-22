@@ -174,7 +174,7 @@ def test_info_sheet_row_requires_info_sheet(spr_text):
         tools.import_binding_data(str(spr_text), info_sheet_row=0)
 
 
-@pytest.mark.parametrize("trim_time", [-1, float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("trim_time", [True, False, -1, float("nan"), float("inf"), float("-inf")])
 def test_invalid_trim_time_is_rejected_before_loading_samples(trim_time):
     with pytest.raises(ToolError, match="trim_time.*finite.*nonnegative"):
         tools.initiate_fitting_datasets(trim_time=trim_time)
@@ -198,7 +198,7 @@ async def test_invalid_trim_time_through_mcp_preserves_both_fits_and_loo():
     assert loo
 
     async with Client(mcp) as client:
-        for invalid in ("NaN", "inf", "-inf", -0.5):
+        for invalid in (True, False, "NaN", "inf", "-inf", -0.5):
             result = await client.call_tool("initiate_fitting_datasets", {"sample_info": samples, "trim_time": invalid})
             assert result.is_error
             assert "trim_time" in result.content[0].text
