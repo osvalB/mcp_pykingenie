@@ -142,6 +142,28 @@ async def test_default_fit_text_reports_actual_postfit_qc_and_reasons(prepared, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["run_kinetics_fitting", "run_steady_state_fitting"])
+async def test_only_boolean_force_can_bypass_prefit_checks(prepared, tool):
+    update_qc_config("prefit", {"association_min_points": 100000})
+    async with Client(mcp) as client:
+        with pytest.warns(UserWarning, match="skipped"):
+            blocked = await client.call_tool(tool, {"force": False})
+        assert not blocked.is_error and "Fit blocked" in blocked.content[0].text
+        forced = await client.call_tool(tool, {"force": True, "structured": True})
+        assert not forced.is_error
+        [row] = forced.structured_content["result"]["datasets"]
+        assert row["force"] is True and row["fit_status"] == "converged"
+        before = kg.get_qc_results(kind=row["kind"], stage="postfit")
+
+        for value in ("false", "true", "yes", 1, 0, None):
+            with pytest.raises(ToolError, match="force"):
+                await getattr(kg, tool)(force=value)
+            result = await client.call_tool(tool, {"force": value})
+            assert result.is_error and "force" in result.content[0].text
+        assert kg.get_qc_results(kind=row["kind"], stage="postfit") == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("force", [False, True])
 async def test_k_obs_warning_is_separate_from_fit_and_qc(prepared, monkeypatch, force):
     fit = prepared.fittings["wt - imd"]
