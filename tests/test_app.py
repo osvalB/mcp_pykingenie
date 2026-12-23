@@ -37,7 +37,7 @@ from mcp_pykingenie.paths import (
 from pykingenie.surface_exp import SurfaceBasedExperiment
 
 
-MIN_PYKINGENIE_VERSION = Version("1.2.0")
+MIN_PYKINGENIE_VERSION = Version("1.2.1")
 TEST_DATA_DIR = Path(__file__).parent / "data"
 
 

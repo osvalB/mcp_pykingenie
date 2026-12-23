@@ -208,7 +208,8 @@ async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
     rows = kg.obtain_sample_info_table()[:8]
     for i, row in enumerate(rows):
         row["Select"] = True
-        row["SampleID"] = "Sample" if i < 5 else "Sample: control"
+        # Give the prefix dataset only the four traces that pass equilibrium.
+        row["SampleID"] = "Sample" if i < 4 else "Sample: control"
     kg.initiate_fitting_datasets(rows)
     submit = kg.run_kinetics_fitting if kind == "kinetics" else kg.run_steady_state_fitting
     with pytest.warns(UserWarning, match="Sample: control: .*fit skipped") as caught:
@@ -317,14 +318,14 @@ async def test_steady_exclusions_belong_to_saved_fit_until_new_submission(prepar
     update_qc_config("prefit", {"equilibrium_max_slope": 0.25})
     with pytest.warns(UserWarning, match="curves left out"):
         [outcome] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
-    assert outcome["excluded_curves"] == [4]
+    assert outcome["excluded_curves"] == [4, 5, 6, 7]
     reset_qc_config("prefit")
     await kg.run_kinetics_fitting()
     [row] = kg.get_qc_results(kind="steady_state", detail="full")
-    assert row["prefit"]["excluded_curves"] == []
-    assert row["submission"]["excluded_curves"] == [4]
+    assert row["prefit"]["excluded_curves"] == [5, 6, 7]
+    assert row["submission"]["excluded_curves"] == [4, 5, 6, 7]
     saved = kg.family_view(prepared, "steady_state").fittings[row["Dataset"]]
-    assert saved.steady_state_excluded == [4]
+    assert saved.steady_state_excluded == [4, 5, 6, 7]
     assert row["postfit"]["flag"] == outcome["postfit"]["flag"]
     assert kg.get_rss_results(kind="steady_state")
     update_qc_config("prefit", {"association_min_points": 10000})
