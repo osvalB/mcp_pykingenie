@@ -37,7 +37,7 @@ from mcp_pykingenie.paths import (
 from pykingenie.surface_exp import SurfaceBasedExperiment
 
 
-MIN_PYKINGENIE_VERSION = Version("1.1.0")
+MIN_PYKINGENIE_VERSION = Version("1.2.0")
 TEST_DATA_DIR = Path(__file__).parent / "data"
 
 
@@ -790,7 +790,7 @@ def test_initiate_fitting_datasets_rejects_invalid_rows_before_resetting_fits(ch
     rows = df.to_dict(orient="records")
     rows[0].update(change)
 
-    with pytest.raises(ToolError, match=f"Sample row 1: .*{re.escape(match)}"):
+    with pytest.raises(ToolError, match=rf"Sample row 1 \(wt - imd\): .*{re.escape(match)}"):
         pykingenie_tools.initiate_fitting_datasets(rows)
 
     assert pykingenie_tools.PY_KINETICS.fittings == fittings
@@ -968,6 +968,7 @@ def _fake_fitting(**changes):
 
 def _use_fake_fittings(monkeypatch, **fittings):
     analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
+    analyzer.surface_results = lambda kind, **kwargs: analyzer
     monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
 
 
@@ -1022,7 +1023,7 @@ def test_initiate_fitting_datasets_rejects_a_column_missing_from_one_row():
     rows = df.to_dict(orient="records")
     del rows[1]["Replicate"]
 
-    with pytest.raises(ToolError, match="Sample row 2: Replicate is missing from this row"):
+    with pytest.raises(ToolError, match=r"Sample row 2 \(wt - imd\): Replicate is missing from this row"):
         pykingenie_tools.initiate_fitting_datasets(rows)
 
 

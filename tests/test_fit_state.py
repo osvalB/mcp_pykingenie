@@ -59,6 +59,7 @@ async def test_edited_inputs_invalidate_archived_results(prepared):
     for read in (
         kg.get_fitting_parameters,
         kg.get_correlation_matrices,
+        kg.get_leave_one_out_results,
         kg.get_kinetics_fitting_results,
         lambda: exports.get_export_data("kinetic-curves"),
     ):
@@ -80,3 +81,19 @@ async def test_new_selection_replaces_fitter_even_with_same_dataset_name(prepare
     assert old not in prepared.fittings.values()
     assert kg.get_fitting_parameters() == []
     assert not prepared.postfit_qc_results
+
+
+@pytest.mark.asyncio
+async def test_saved_midpoints_come_from_each_submission(prepared):
+    await kg.run_kinetics_fitting()
+    fit = prepared.fittings["wt - imd"]
+    kinetic = fit.C50
+    await kg.run_steady_state_fitting()
+    steady = fit.C50
+    assert kinetic and steady and kinetic != steady
+    active = fit.active_fit_result
+    assert all("C50 [µM]" not in row for row in kg.get_fitting_parameters())
+    rows = kg.get_fitting_parameters(include_midpoints=True)
+    assert {row["Fit type"]: row["C50 [µM]"] for row in rows} == {"Kinetics": kinetic, "Steady-state": steady}
+    assert all(row["C50_surface [µM]"] is None for row in rows)
+    assert fit.active_fit_result == active

@@ -78,7 +78,7 @@ async def test_classifier_error_is_local_and_preserves_saved_fits(batch, monkeyp
     method = f"classify_{kind}_fits"
     classify = getattr(type(batch), method)
 
-    def fail_first(view):
+    def fail_first(view, *, fitting_names=None):
         if "wt - imd" in view.fittings:
             raise ValueError("missing model diagnostic")
         return classify(view)

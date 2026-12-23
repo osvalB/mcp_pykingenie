@@ -1,18 +1,16 @@
 """MCP access to PyKinGenie's session-level surface QC configuration."""
 
-from dataclasses import asdict
 from typing import Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
-from pykingenie import PostErrorQCConfig, PostFitQCConfig, PreFitQCConfig
 
 from mcp_pykingenie.mcp import mcp
 
 from . import _pykingenie as kg
-from ._qc import json_value, stage_settings
+from ._results import json_value
 
 Stage = Literal["prefit", "postfit", "posterror"]
-_CLASSES = {"prefit": PreFitQCConfig, "postfit": PostFitQCConfig, "posterror": PostErrorQCConfig}
+_STAGES = ("prefit", "postfit", "posterror")
 
 # Only presentation metadata belongs here. The installed library owns the
 # list of fields, validation, defaults and model-specific RSS thresholds.
@@ -64,16 +62,16 @@ _FIELDS = {
 
 def _stages(stage):
     if stage == "all":
-        return list(_CLASSES)
-    if stage not in _CLASSES:
+        return list(_STAGES)
+    if stage not in _STAGES:
         raise ToolError(f"Unknown QC stage {stage!r}.")
     return [stage]
 
 
 def _describe(stage):
-    defaults = asdict(_CLASSES[stage]())
-    data = {**stage_settings(kg.PY_KINETICS, stage), "defaults": defaults, "fields": {}}
-    for key in defaults:
+    data = kg.PY_KINETICS.surface_qc_config()[stage]
+    data["fields"] = {}
+    for key in data["defaults"]:
         unit, description = _FIELDS.get(key, (None, key.replace("_", " ")))
         data["fields"][key] = {"unit": unit, "description": description}
     return json_value(data)
@@ -95,7 +93,7 @@ def update_qc_config(
     from defaults. Explicit null disables the nRMSE failure threshold or
     restores model-specific RSS limits. Never runs fits or error calculations.
     """
-    if stage not in _CLASSES:
+    if stage not in _STAGES:
         raise ToolError(f"Unknown QC stage {stage!r}.")
     settings = settings or {}
     before = _describe(stage)
