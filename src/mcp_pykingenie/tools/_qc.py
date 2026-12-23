@@ -4,6 +4,7 @@ from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import _uncertainty
 from ._results import json_value
 
 KINDS = ("kinetics", "steady_state")
@@ -71,6 +72,13 @@ def submit(analysis, kind, force, **options):
     rows = []
     for name, data in batch["datasets"].items():
         row = {"Dataset": name, "kind": kind, **_submission(data)}
+        quality = data.get("posterror")
+        if quality is None:
+            quality = {"flag": "not_evaluated" if analysis.posterror_qc else "disabled", "reasons": []}
+        row["posterror"] = _uncertainty.verdict(quality)
+        if "posterror" in data:
+            evidence = _uncertainty.records(analysis, "rss", kind, [name])[name]
+            row["posterror"].update(_uncertainty.region_notes(evidence["intervals"], quality["reasons"]))
         rows.append(row)
     return rows, " ".join(batch["warnings"]) or None
 
@@ -84,6 +92,7 @@ def response(message, reports, structured, *, table_warning=None):
         line = f"{row['Dataset']} — Fit {status}. Post-fit QC = {qc['flag']}"
         if qc["reasons"]:
             line += f" ({', '.join(qc['reasons'])})"
+        line += ". " + _uncertainty.uncertainty_message(row["posterror"])
         if row["force"] or row["fit_status"] != "converged":
             for reason in row["reasons"]:
                 if reason not in qc["reasons"] and reason not in row["warnings"]:
@@ -126,7 +135,7 @@ def reports(
     fit_sigma=False,
 ) -> list[dict[str, Any]]:
     """Reclassify selected fits without changing submission history."""
-    if stage not in ("all", "prefit", "postfit") or kind not in (*KINDS, "all"):
+    if stage not in ("all", "prefit", "postfit", "posterror") or kind not in (*KINDS, "all"):
         raise ToolError("Unknown QC stage or fit kind.")
     if detail not in ("summary", "parameters", "curves", "full"):
         raise ToolError("Unknown QC detail level.")
@@ -160,5 +169,7 @@ def reports(
                         original.pop("fit_status")
                         original.pop("prefit")
                     row["submission"] = original
+            if "posterror" in data:
+                row["posterror"] = _uncertainty.report(analysis, name, family, data["posterror"], detail)
             rows.append(row)
     return json_value(rows)

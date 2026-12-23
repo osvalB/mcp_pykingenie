@@ -11,7 +11,7 @@ from pydantic import BeforeValidator, StrictBool
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
 
-from . import _qc
+from . import _qc, _uncertainty
 from ._results import family_view, json_value, parameter_records
 
 STEADY_STATE_FITTING_MODELS = {"one_to_one", "two_to_one", "two_to_one_heterogeneous_ligand"}
@@ -1172,6 +1172,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     concentration-response data independently from kinetic trace fitting.
     Existing kinetic fitting results are kept.
     Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Uncertainty QC uses the automatically calculated RSS intervals.
 
     Parameters
     ----------
@@ -1229,6 +1230,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     results are kept.
 
     Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Uncertainty QC is pending until a separate LOO or RSS calculation runs.
     Review post-fit QC before choosing uncertainty calculations.
 
     Parameters
@@ -1314,36 +1316,101 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     return _qc.response(base_message.strip() + ".", outcomes, structured, table_warning=table_warning)
 
 @mcp.tool()
-async def calc_leave_one_out_errors() -> str:
-    """
-    Calculate the errors of the fitted parameters, e.g., Kd and k_off, using the leave-one-out method.
+async def calc_leave_one_out_errors(
+    datasets: list[str] | None = None, structured: bool = False
+) -> str | dict[str, Any]:
+    """Refit kinetic curves with one omission at a time for selected datasets.
 
-    Briefly, for each fitting object (Sample ID), we do n-fits, where n is the total number of curves,
-    leaving one curve out each time. Afterwards, the parameter value plus/minus error is available through
-    get_leave_one_out_results
+    Each dataset's message includes the calculation status and combined
+    uncertainty QC for available LOO and RSS results. Any warning about
+    refreshing the combined kinetic table appears once at the end of the
+    summary, after all dataset verdicts. Request structured=True
+    for individual checks. With one fitted curve, use calc_rss_errors instead.
+    A retry that produces no new usable estimates is marked failed. Previous
+    estimates for this kinetic fit remain available, and retained_snapshot_id
+    identifies the calculation that produced them. Without usable estimates,
+    QC uses the latest available omission records for coverage.
     """
-    outcomes = PY_KINETICS.calculate_surface_uncertainty("loo")["datasets"]
-    successful = [name for name, row in outcomes.items() if row["status"] == "completed"]
-    failed = [name for name in outcomes if name not in successful]
-    return (
+    selected = _qc.select_datasets(PY_KINETICS, datasets)
+    rows = _uncertainty.calculate(PY_KINETICS, selected, "loo")
+
+    def names(status):
+        return ", ".join(row["Dataset"] for row in rows if row["status"] == status) or "none"
+
+    message = (
         f"Leave-one-out error calculation completed. "
-        f"Successful fits: {', '.join(successful) or 'none'}. "
-        f"Failed fits: {', '.join(failed) or 'none'}."
+        f"Successful fits: {names('completed')}. Failed fits: {names('failed')}."
     )
+    for row in rows:
+        message += f"\n{row['Dataset']} — LOO {row['status']}. "
+        message += _uncertainty.uncertainty_message(row["posterror"])
+        if row.get("retained_omissions_only"):
+            message += " Previous LOO omission diagnostics retained. No usable LOO estimates."
+        elif row.get("previous_evidence_retained"):
+            message += " Previous LOO results retained."
+        if row.get("reason") and row["reason"] not in row["posterror"]["reasons"]:
+            message += f" {row['reason']}"
+    table_warnings = (warning for row in rows for warning in row.get("warnings", ()))
+    for warning in dict.fromkeys(table_warnings):
+        message += f"\nWarning — {warning}"
+    if structured:
+        return {"message": message, "datasets": json_value(rows)}
+    return message
 
 
 @mcp.tool()
-def get_leave_one_out_results() -> list[dict[str, Any]]:
-    """Return the saved kinetic leave-one-out parameter summaries by dataset."""
-    try:
-        records = PY_KINETICS.get_surface_uncertainty("loo")
-    except (KeyError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
+def get_leave_one_out_results(
+    datasets: list[str] | None = None, detail: Literal["summary", "omissions", "full"] = "summary"
+) -> list[dict[str, Any]]:
+    """Read saved kinetic LOO summaries or per-trace omissions without calculating.
+
+    Summary preserves the original Name and parameter columns. Omissions
+    include failed refits, reasons, trace, cycle, group and injected dose.
+    Full returns both tables, the last calculation outcome and the original
+    uncertainty QC snapshots for each LOO calculation on this fit.
+    When calculation.previous_evidence_retained is true, summary and omissions
+    describe the retained results. If calculation.retained_omissions_only is
+    true, only omission diagnostics are available, with no usable estimates.
+    Read calculation.retry_omissions for individual refits from the failed
+    attempt.
+    """
+    if detail not in ("summary", "omissions", "full"):
+        raise ToolError(f"Unknown leave-one-out detail {detail!r}.")
+    names = _qc.select_datasets(PY_KINETICS, datasets)
     results = []
-    for name, record in records.items():
-        if (table := record["summary"]) is not None:
-            results.extend(json_value(table.assign(Name=name)))
-    return results
+    for name, evidence in _uncertainty.records(PY_KINETICS, "loo", "kinetics", names).items():
+        if detail == "full":
+            results.append({"Dataset": name, **evidence})
+        elif (table := evidence[detail]) is not None:
+            results.extend(table.assign(Name=name).to_dict(orient="records"))
+    return json_value(results)
+
+
+@mcp.tool()
+async def calc_rss_errors(datasets: list[str] | None = None) -> list[dict[str, Any]]:
+    """Calculate kinetic 95% profile-RSS intervals using each fit's original settings.
+
+    This can be expensive. Returns per-dataset outcomes and combined post-error
+    QC. Use get_rss_results to read intervals. Steady-state fits already include them.
+    A failed retry preserves earlier RSS results for this fit. An incomplete
+    profile replaces them and includes diagnostics for unresolved endpoints.
+    """
+    names = _qc.select_datasets(PY_KINETICS, datasets)
+    return json_value(_uncertainty.calculate(PY_KINETICS, names, "rss"))
+
+
+@mcp.tool()
+def get_rss_results(
+    kind: Literal["kinetics", "steady_state", "all"] = "kinetics", datasets: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting.
+
+    Snapshots preserve the uncertainty QC verdict and settings at each RSS calculation.
+    Read calculation for the latest attempt's status and reason. If it failed,
+    retained_snapshot_id identifies the earlier profile still in use.
+    """
+    names = _qc.select_datasets(PY_KINETICS, datasets)
+    return json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))
 
 
 @mcp.tool()
@@ -1373,7 +1440,7 @@ def get_kinetics_fitting_results(include_midpoints: bool = True) -> list[dict[st
 
 @mcp.tool()
 def get_qc_results(
-    stage: Literal["all", "prefit", "postfit"] = "all",
+    stage: Literal["all", "prefit", "postfit", "posterror"] = "all",
     datasets: list[str] | None = None,
     detail: Literal["summary", "parameters", "curves", "full"] = "summary",
     kind: Literal["all", "kinetics", "steady_state"] = "all",
@@ -1395,9 +1462,13 @@ def get_qc_results(
     Read submission.settings for the original fit options. With detail="full"
     and stage="all" or "postfit", submission.qc_config contains each stage's
     enabled state and thresholds when the fit was submitted.
+    For stage="posterror" or "all", detail="full" includes posterror.snapshots
+    in calculation order. Compare them with the current posterror verdict.
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
+    Post-error QC reads recorded LOO and RSS evidence only. Missing evidence
+    is not_evaluated. No stage starts a fit or estimates uncertainty.
     """
     if stage in ("all", "prefit") and steady_state_model not in STEADY_STATE_FITTING_MODELS:
         raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
@@ -1421,7 +1492,7 @@ def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = T
     Parameters
     ----------
     include_qc : bool
-        Include current post-fit flags for the same dataset and fit family.
+        Include current post-fit and post-error flags for the same dataset and fit family.
     include_midpoints : bool
         Include C50 (derived) [µM] and C50_surface (derived) [µM] by default.
         C50 describes half occupancy without surface avidity. For bivalent
@@ -1436,12 +1507,12 @@ def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = T
     rows = []
     qc = {}
     if include_qc:
-        for row in _qc.reports(PY_KINETICS, stage="postfit"):
-            postfit = row["postfit"]
-            flags = {"postfit": postfit["flag"]}
-            if postfit["flag"] == "not_evaluated" and postfit["reasons"]:
-                flags["postfit_reasons"] = postfit["reasons"]
-            qc[row["Dataset"], row["kind"]] = flags
+        for stage in ("postfit", "posterror"):
+            for row in _qc.reports(PY_KINETICS, stage=stage):
+                flags = qc.setdefault((row["Dataset"], row["kind"]), {})
+                flags[stage] = row[stage]["flag"]
+                if flags[stage] == "not_evaluated" and row[stage]["reasons"]:
+                    flags[f"{stage}_reasons"] = row[stage]["reasons"]
     views = (
         ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
         ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),

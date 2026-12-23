@@ -1,6 +1,8 @@
 from ._pykingenie import (
     print_data_dir,
     get_qc_results,
+    calc_rss_errors,
+    get_rss_results,
     list_files_in_folder,
     #import_kingenie_surface_csv,
     import_octet_experiment,
@@ -43,6 +45,8 @@ __all__ = [
     "update_qc_config",
     "reset_qc_config",
     "get_qc_results",
+    "calc_rss_errors",
+    "get_rss_results",
     "print_data_dir",
     "list_files_in_folder",
     "import_octet_experiment",

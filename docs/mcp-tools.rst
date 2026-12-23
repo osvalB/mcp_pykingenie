@@ -277,6 +277,88 @@ separately for the affected dataset. The fit status and post-fit QC verdict
 stay unchanged. The structured response and saved submission keep these
 warnings in the dataset's ``warnings`` list.
 
+The uncertainty verdict combines the available leave-one-out (LOO) and
+profile-RSS checks. Steady-state fitting calculates RSS intervals automatically.
+A new kinetic fit shows ``not_evaluated`` until you run
+``calc_leave_one_out_errors`` or ``calc_rss_errors``. If uncertainty QC is off,
+the verdict is ``disabled``.
+
+Both calculation tools require fitting datasets. Run
+``initiate_fitting_datasets`` followed by ``run_kinetics_fitting``.
+Omit ``datasets`` to select all datasets or provide at least one name.
+An empty selection is an error. A selected dataset without a current
+kinetic fit is reported as ``skipped``. Reading results is still allowed
+when no datasets exist.
+
+LOO and RSS can reactivate a saved kinetic fit after steady-state fitting.
+If a Python caller has already requested PyKinGenie's combined kinetic
+table, each batch refreshes it once across all active kinetic fits.
+If PyKinGenie detects a stale fit during the refresh, the server warns
+and keeps the previous table. Individual calculation outcomes remain available.
+The LOO summary shows each refresh warning once at the end, after all
+dataset verdicts. Structured LOO and RSS results also retain the warning
+in each dataset's ``warnings`` list.
+
+The fitting and LOO messages show the verdict for each dataset, including
+``pass``, and identify the checks that contributed. A completed LOO calculation
+can still fail QC. If LOO fails to run, a verdict may still be available
+from saved RSS intervals. In structured results, read ``posterror.flag``
+and ``posterror.reasons`` alongside the calculation status.
+
+Use ``get_qc_results(stage="posterror", detail="full")`` to compare the
+current verdict with ``posterror.snapshots``. Each kinetic LOO or RSS
+calculation and each automatic steady-state RSS calculation saves its
+status, QC settings, combined verdict, reasons, individual check verdicts
+and contributing methods. Reading results or changing thresholds leaves
+the snapshots unchanged. Skipped and inapplicable requests add no snapshot.
+
+The ``snapshot_id`` counts calculations in order for each dataset and fit
+family. Submitting a new fit starts a new history for that family.
+``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
+return only their own method's snapshots. If a failed retry keeps earlier
+evidence, ``retained_snapshot_id`` identifies the calculation that produced
+it.
+
+If the uncertainty classifier raises an error for one dataset, its verdict
+is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
+calculations keep their status and results. The remaining datasets continue
+normally. If LOO eligibility cannot be determined, only that dataset's
+LOO calculation is skipped. The parameter reader also includes the reason
+in ``QC.posterror_reasons`` when you request ``include_qc=true``.
+
+If RSS profiling raises an error or returns no endpoint records,
+``get_rss_results()`` reports the failed attempt in ``calculation`` with its
+reason. When ``previous_evidence_retained`` is true, ``intervals`` still holds
+the profile identified by ``calculation.retained_snapshot_id``. Current QC
+uses those retained results. The failed attempt has its own snapshot.
+If no earlier profile exists for this fit, ``intervals`` is empty.
+
+An ``incomplete`` profile has endpoint records. It replaces the previous
+profile, including when a limit could not be resolved. Inspect each
+endpoint's status and reason before reporting limits.
+
+If a leave-one-out retry returns without writing new estimates, the server
+records a failed attempt. The latest usable results for that kinetic fit
+still contribute to QC. Even after repeated failures,
+``calculation.retained_snapshot_id`` points to the calculation that produced
+those estimates. A fresh calculation that reproduces the same values
+counts as a new success. Call
+``get_leave_one_out_results(detail="full")`` to compare the retained
+``summary`` and ``omissions`` with the latest ``calculation``. Its
+``previous_evidence_retained`` flag indicates whether earlier results were
+kept. When available, ``calculation.retry_omissions`` lists the individual
+refits from the failed attempt.
+
+If no attempt has produced usable estimates, QC uses the latest omission
+records to assess coverage. If a retry raises an exception or returns no
+records, ``calculation.retained_omissions_only`` is true when those earlier
+diagnostics remain available. ``retained_snapshot_id`` identifies their
+source. A later attempt with new omission records replaces that coverage.
+
+PyKinGenie needs at least two usable refits to estimate a parameter.
+When at least one parameter has an estimate, the new calculation replaces
+the previous results even if uncertainty QC returns ``fail``.
+
 Set ``structured=true`` on either fitting tool to see how many curves were
 selected (``selected_curves``) and how many contributed measurements
 (``fitted_curves``). Each completed fit lists omitted trace numbers in
