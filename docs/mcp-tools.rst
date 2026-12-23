@@ -94,7 +94,7 @@ Experiment Inspection
    * - ``list_experiment_names``
      - List all loaded experiment names.
    * - ``delete_experiment``
-     - Remove loaded experiments by name or 1-based index, e.g. after a wrong import. Existing fitting datasets are cleared.
+     - Remove loaded experiments by name or 1-based index. Only datasets that use a removed experiment are cleared.
    * - ``list_experiment_properties``
      - Get a property, such as ``sensor_names``, across experiments.
    * - ``list_experiment_attributes``
@@ -104,6 +104,76 @@ Experiment Inspection
 
 Data Processing
 ---------------
+
+Experiment and reference sensor selectors match exact names first.
+Positions start at 1. Zero and negative positions cannot select a sensor
+or experiment from the end of the list.
+
+Editing or deleting a sensor clears each fitting dataset that uses it, including
+both fit types, uncertainty estimates and QC results. This includes joint fits
+across experiments and sensors linked by explicit single-cycle injection history.
+Replacing an experiment clears fits that used its original sensors. Adding a
+copy or an average preserves the existing fits.
+
+If a stale fit prevents PyKinGenie from refreshing a previously requested
+combined kinetic table after an edit, the server clears the table so it
+cannot show deleted results. The response identifies the affected datasets
+and the stale fit. Other fits and their QC history remain available.
+
+Select each physical measurement only once within a ``SampleID``. The
+server identifies it by experiment, sensor and acquisition step. Changing
+the dose, ``Smax_ID`` or ``Cycle_ID`` still refers to the same measurement.
+Distinct injections and replicates can share a dose. You can also reuse
+a measurement in a different dataset. To exclude an injection, change
+``Select`` on the original row. An excluded copy in a selected cycle can
+make the model interpret the same injection as an earlier dose. The server
+rejects both duplicate selections and conflicting selections before any
+results change. The error identifies both input rows, the dataset,
+experiment and sensor.
+
+When editing the sample table, give each row one concentration column
+named ``[Analyte] (unit)``. Replace ``unit`` with ``M``, ``mM``, ``μM``, ``µM``,
+``uM``, ``nM`` or ``pM``. Units are case sensitive and may differ between
+rows. For example, 130 in ``[Analyte] (nM)`` becomes 0.13 μM. The
+preparation message lists the source unit, conversion factor and number
+of input rows rescaled for each sample, including excluded injections.
+The three spellings of micromolar require no rescaling. Missing, ambiguous
+or unsupported units on a required row stop preparation and preserve existing fits.
+
+By default the saved CSV trim applies, or zero for new data. Set ``trim_time``
+to a finite, nonnegative number of seconds to override it. Zero keeps
+all points. A boolean, negative value, NaN or infinity stops preparation before
+any existing fits or uncertainty results are replaced.
+
+To omit an injection from a single-cycle fit, keep its row in the sample table
+and set ``Select`` to false. This preserves the injection order while excluding
+its measured signals from the fit. Every injection in a selected cycle needs
+a finite, nonnegative concentration, including the first injection and any
+linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
+
+Keep ``SampleID`` on excluded injections and zero-dose references. If the
+recorded series uses explicit ``Cycle_ID`` values, keep those identifiers
+on its excluded rows too. A missing or blank identifier could hide the
+first dose or reference and change the starting occupancy. Preparation
+stops and identifies the row so you can correct it without losing existing
+results. You can still omit ``Cycle_ID`` throughout a series to let
+PyKinGenie identify the cycle from the recorded steps.
+
+For every injection in a selected cycle, ``Experiment`` must name a loaded
+experiment. Omit the field only if the server can identify the experiment
+unambiguously. A blank, null or unknown name on an excluded row could hide
+a previous injection and make the fit assume an empty start. The server
+rejects these names before replacing any fits. Correct the reported row
+and retry preparation. Unrelated cycles do not block preparation.
+
+Excluded injections in a selected cycle must identify a recorded sensor
+and association step, even when signal readings are missing. This includes
+zero-dose references. Use nonnegative integers for ``Analyte_location``
+and ``Loading_location`` and a positive integer for ``Replicate``. When
+PyKinGenie omits an entire column, its default is 0 for either location
+and 1 for the replicate. A value missing from an individual row or a
+combination that cannot locate a step stops preparation and preserves
+previous results.
 
 .. list-table::
    :header-rows: 1
@@ -196,7 +266,7 @@ Fitting
    * - Tool
      - Description
    * - ``initiate_fitting_datasets``
-     - Generate fitting datasets from a sample info JSON table. The table is checked row by row before the existing fits are reset; unselected rows and zero-concentration references are left out. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
+     - Generate fitting datasets from a sample info JSON table. PyKinGenie validates each relevant row before replacing fits. Unselected injections and zero-dose references supply cycle history only. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
    * - ``run_steady_state_fitting``
      - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
    * - ``run_kinetics_fitting``
@@ -217,3 +287,65 @@ Fitting
      - Report whether fitting datasets, fitted kinetic curves, and fitted steady-state curves are available.
    * - ``get_export_data``
      - Return ``datasets``, ``kinetic-curves``, or ``steady-state-curves`` as records, without running a fit.
+   * - ``export_kingenie_surface_csv``
+     - Save measured or fitted sensorgrams as CSV files for reimport with PyKinGenie.
+
+Derived midpoints
+-----------------
+
+``get_fitting_parameters`` and ``get_kinetics_fitting_results`` include two
+derived columns by default. ``C50 (derived) [µM]`` gives the concentration
+at half site occupancy without surface avidity. For bivalent analytes,
+``C50_surface (derived) [µM]`` includes avidity at the fitted ``Rmax`` on
+that row. A shared capacity has one midpoint. Separate capacities each have
+their own. Other models return null for the surface midpoint. Dissociation-only
+fits return null for both. Pass ``include_midpoints=false`` to omit the columns.
+
+Reloading exported sensorgrams
+------------------------------
+
+After generating fitting datasets, call ``export_kingenie_surface_csv`` with
+``export_type="raw"`` for the prepared measurements. Use ``export_type="fit"``
+after a kinetic fit that predicts both phases. Set ``dataset`` to export one
+dataset by name. The tool returns the path and trace numbers for each new file.
+By default, the export keeps all traces of a fitting dataset together in
+one file. This preserves shared parameters across runs and linked series.
+Use ``split_series=true`` only for readers that require a file per
+uninterrupted series. Fitting those pieces independently can change the
+parameter estimates.
+
+To repeat a fit in a fresh session, pass each path separately to
+``import_binding_data`` with a distinct experiment name. Then call
+``initiate_fitting_datasets`` and use the original model and fit settings.
+The measurements already include alignment and reference subtraction.
+Do not repeat those steps. Leave ``trim_time`` unset to use the saved
+trim. An explicit zero overrides it.
+
+PyKinGenie also restores the file directly.
+
+.. code-block:: python
+
+   from pykingenie import KineticsAnalyzer, read_surface_fitter
+
+   fit = read_surface_fitter(path)
+   analysis = KineticsAnalyzer()
+   analysis.add_fitting(fit, fit.sample_id)
+   analysis.submit_kinetics_fitting()
+
+Declared ``SampleID`` values survive file renaming, including leading zeros.
+The batch loader fits matching IDs jointly, retaining separate clocks and
+cycle boundaries. Missing IDs use the filename stem, with numbered suffixes
+for collisions. A single legacy simulation keeps its ``simulation`` lookup.
+Conflicting trims require a shared trim or separate sample IDs.
+
+Keep the first-row ``KineticsFitter_options`` field. It restores timing,
+occupancy restarts and QC baselines. After an omitted injection, the fitter
+estimates the starting occupancy at the next retained reading.
+``Analyte_concentration_micromolar_constant`` is zero during dissociation.
+Use ``Injection_concentration_micromolar`` for the dose across both phases.
+``Smax_ID`` identifies shared capacity groups.
+
+The files omit excluded signals, instrument settings, fit parameters and
+QC results. The JSON tools keep their existing
+conventions. ``get_export_data`` labels both phases with the injected dose,
+while ``create_export_df`` reports phase concentration and injected dose separately.

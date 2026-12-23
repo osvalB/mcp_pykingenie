@@ -21,6 +21,9 @@ RESIDUAL_TOOLS = ("plot_steady_state_residuals", "plot_kinetics_residuals")
 def _load_example_and_selected_fitting():
     """Load bundled Octet data and prepare one real fitting dataset."""
     pykingenie_tools.load_octet_example()
+    pykingenie_tools.align_association()
+    pykingenie_tools.align_dissociation()
+    pykingenie_tools.subtract_reference(reference_sensor="H1")
     df = pd.DataFrame(pykingenie_tools.obtain_sample_info_table())
     df["Select"] = [True] * 8 + [False] * (len(df) - 8)
     pykingenie_tools.initiate_fitting_datasets(df.to_dict(orient="records"))
@@ -167,6 +170,9 @@ async def test_residual_tools_through_mcp_client():
     """Testing residual tools end to end through the MCP client."""
     async with Client(mcp) as client:
         await client.call_tool("load_octet_example", {})
+        await client.call_tool("align_association", {})
+        await client.call_tool("align_dissociation", {})
+        await client.call_tool("subtract_reference", {"reference_sensor": "H1"})
         sample_info = pd.DataFrame(pykingenie_tools.obtain_sample_info_table())
         sample_info["Select"] = [True] * 8 + [False] * (len(sample_info) - 8)
         await client.call_tool(

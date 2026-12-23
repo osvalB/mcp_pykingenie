@@ -37,13 +37,16 @@ from mcp_pykingenie.paths import (
 from pykingenie.surface_exp import SurfaceBasedExperiment
 
 
-MIN_PYKINGENIE_VERSION = Version("1.0.19")
+MIN_PYKINGENIE_VERSION = Version("1.2.0")
 TEST_DATA_DIR = Path(__file__).parent / "data"
 
 
 def _load_example_and_selected_fitting():
     """Load bundled Octet data and prepare one real fitting dataset."""
     pykingenie_tools.load_octet_example()
+    pykingenie_tools.align_association()
+    pykingenie_tools.align_dissociation()
+    pykingenie_tools.subtract_reference(reference_sensor="H1")
     sample_info = pykingenie_tools.obtain_sample_info_table()
     df = pd.DataFrame(sample_info)
     df["Select"] = [True] * 8 + [False] * (len(df) - 8)
@@ -474,21 +477,10 @@ def test_subtract_experiment_runs_real_surface_experiment_subtraction():
     np.testing.assert_allclose(experiment.ys[experiment.sensor_names.index("A1 - A1")][0], 0, atol=1e-12)
 
 
-def test_subtract_experiment_same_experiment_yields_all_zero_traces():
-    """Testing subtracting an experiment from itself yields all-zero traces."""
+def test_subtract_experiment_rejects_inplace_self_subtraction():
     pykingenie_tools.load_octet_example()
-
-    message = pykingenie_tools.subtract_experiment(
-        experiment_id="Example Experiment",
-        reference_experiment_id="Example Experiment",
-    )
-
-    experiment = server.PY_KINETICS.experiments["Example Experiment"]
-    assert "Experiment 'Example Experiment' subtracted" in message
-
-    for sensor_traces in experiment.ys:
-        for step_trace in sensor_traces:
-            np.testing.assert_allclose(step_trace, 0, atol=1e-12)
+    with pytest.raises(ToolError, match="from itself"):
+        pykingenie_tools.subtract_experiment("1", "1")
 
 
 def test_subtract_experiment_with_single_sensor_reference_zeroes_first_trace_only():
@@ -578,6 +570,7 @@ def test_subtract_experiment_with_reference_missing_first_three_steps_still_yiel
 def test_subtract_sensor_columns_runs_real_surface_column_subtraction():
     """Testing column subtraction calls PyKinGenie's surface experiment method."""
     experiment = SurfaceBasedExperiment("Column Experiment", "synthetic_surface")
+    experiment.df_steps = pd.DataFrame({"Type": ["ASSOC"]})
     experiment.sensor_names = ["A1", "A2", "B1", "B2"]
     experiment.xs = [[np.array([0.0, 1.0])]] * 4
     experiment.ys = [
@@ -788,7 +781,7 @@ def test_initiate_fitting_datasets_rejects_invalid_rows_before_resetting_fits(ch
     rows = df.to_dict(orient="records")
     rows[0].update(change)
 
-    with pytest.raises(ToolError, match=f"Sample row 1: .*{re.escape(match)}"):
+    with pytest.raises(ToolError, match=rf"Sample row 1 \(wt - imd\): .*{re.escape(match)}"):
         pykingenie_tools.initiate_fitting_datasets(rows)
 
     assert pykingenie_tools.PY_KINETICS.fittings == fittings
@@ -848,13 +841,20 @@ async def test_fits_keep_the_results_of_the_other_fit_type():
     steady_state_params = fitting.fit_params_ss.copy()
 
     await pykingenie_tools.run_kinetics_fitting()
-    pd.testing.assert_frame_equal(fitting.fit_params_ss, steady_state_params)
-    assert fitting.signal_ss_fit is not None
+    steady = next(iter(pykingenie_tools.family_view(server.PY_KINETICS, "steady_state").fittings.values()))
+    pd.testing.assert_frame_equal(steady.fit_params_ss, steady_state_params)
+    assert steady.signal_ss_fit is not None
+    assert steady.fit_params_ss_bounds is not None
+    assert steady.df_fit_ci95_details is not None
+    assert fitting.fit_params_ss is None
     kinetic_params = fitting.fit_params_kinetics.copy()
 
     await pykingenie_tools.run_steady_state_fitting()
-    pd.testing.assert_frame_equal(fitting.fit_params_kinetics, kinetic_params)
-    assert fitting.signal_assoc_fit is not None
+    kinetic = next(iter(pykingenie_tools.family_view(server.PY_KINETICS, "kinetics").fittings.values()))
+    pd.testing.assert_frame_equal(kinetic.fit_params_kinetics, kinetic_params)
+    assert kinetic.signal_assoc_fit is not None
+    assert kinetic.fit_params_kinetics_bounds is not None
+    assert fitting.fit_params_kinetics is None
 
 
 @pytest.mark.asyncio
@@ -959,6 +959,7 @@ def _fake_fitting(**changes):
 
 def _use_fake_fittings(monkeypatch, **fittings):
     analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
+    analyzer.surface_results = lambda kind, **kwargs: analyzer
     monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
 
 
@@ -1013,7 +1014,7 @@ def test_initiate_fitting_datasets_rejects_a_column_missing_from_one_row():
     rows = df.to_dict(orient="records")
     del rows[1]["Replicate"]
 
-    with pytest.raises(ToolError, match="Sample row 2: Replicate is missing from this row"):
+    with pytest.raises(ToolError, match=r"Sample row 2 \(wt - imd\): Replicate is missing from this row"):
         pykingenie_tools.initiate_fitting_datasets(rows)
 
 
@@ -1059,7 +1060,7 @@ async def test_create_export_df_returns_real_raw_and_fitted_traces():
         "Signal",
         "Analyte_concentration_micromolar",
         "Type",
-        "ID",
+        "ID", "Fitting", "Cycle_ID", "Trace", "Injection_concentration_micromolar",
     }
     assert set(raw_df.columns) == expected_columns
     assert set(fitted_df.columns) == expected_columns
@@ -1281,7 +1282,7 @@ async def test_mcp_server():
             "Signal",
             "Analyte_concentration_micromolar",
             "Type",
-            "ID",
+            "ID", "Fitting", "Cycle_ID", "Trace", "Injection_concentration_micromolar",
         }
         assert len(export_df) > 0
 
@@ -1315,6 +1316,14 @@ async def test_mcp_server_average_and_deletion():
             "list_of_sensor_names": ["A1","B1"]
             })
 
+        assert result.is_error
+        assert "Different concentrations" in _result_data(result)
+        # Make B1 a replicate for the successful averaging case.
+        table = server.PY_KINETICS.experiments["Example Experiment"].ligand_conc_df
+        doses = "Concentration_micromolar"
+        table.loc[table.Sensor == "B1", doses] = table.loc[table.Sensor == "A1", doses].to_numpy()
+        result = await client.call_tool("average_sensors", {"list_of_sensor_names": ["A1", "B1"]})
+        assert not result.is_error
         assert "average" in _result_data(result)
 
         result = await client.call_tool("list_experiment_properties", {

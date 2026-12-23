@@ -616,7 +616,7 @@ async def plot_steady_state(save_html: bool = False) -> str:
         trace_config = replace(trace_config, show_fit=True)
 
     fig = plotting_xy.plot_steady_state(
-        kg.PY_KINETICS,
+        kg.family_view(kg.PY_KINETICS, "steady_state"),
         plot_config=PLOT_CONFIG,
         axis_config=AXIS_CONFIG,
         layout_config=LAYOUT_CONFIG,
@@ -650,7 +650,7 @@ async def plot_kinetic_traces(save_html: bool = False) -> str:
         Message containing the saved image path.
     """
     fig = plotting_xy.plot_association_dissociation(
-        kg.PY_KINETICS,
+        kg.family_view(kg.PY_KINETICS, "kinetics"),
         plot_config=PLOT_CONFIG,
         axis_config=AXIS_CONFIG,
         layout_config=LAYOUT_CONFIG,
@@ -684,7 +684,7 @@ async def plot_steady_state_residuals(save_html: bool = False) -> str:
         Message containing the saved image path.
     """
     fig = plotting_xy.plot_steady_state_residuals(
-        kg.PY_KINETICS,
+        kg.family_view(kg.PY_KINETICS, "steady_state"),
         plot_config=PLOT_CONFIG,
         axis_config=AXIS_CONFIG,
         layout_config=LAYOUT_CONFIG,
@@ -719,7 +719,7 @@ async def plot_kinetics_residuals(save_html: bool = False) -> str:
         Message containing the saved image path.
     """
     fig = plotting_xy.plot_association_dissociation_residuals(
-        kg.PY_KINETICS,
+        kg.family_view(kg.PY_KINETICS, "kinetics"),
         plot_config=PLOT_CONFIG,
         axis_config=AXIS_CONFIG,
         layout_config=LAYOUT_CONFIG,

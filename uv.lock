@@ -1529,6 +1529,7 @@ dependencies = [
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pandas" },
     { name = "plotly" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pykingenie" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -1578,8 +1579,9 @@ requires-dist = [
     { name = "pandas", marker = "extra == 'doc'" },
     { name = "plotly", specifier = ">=6.6.0" },
     { name = "pre-commit", marker = "extra == 'dev'" },
+    { name = "pydantic", specifier = ">=2,<3" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "pykingenie", specifier = ">=1.0.22" },
+    { name = "pykingenie", specifier = ">=1.2.0" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-asyncio", marker = "extra == 'test'" },
     { name = "scipy", specifier = ">=1.17.1" },
@@ -2531,7 +2533,7 @@ crypto = [
 
 [[package]]
 name = "pykingenie"
-version = "1.0.22"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "kaleido" },
@@ -2545,9 +2547,9 @@ dependencies = [
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "xy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/09/7e9ad4aa7fde449ea6a5bde0b568dbdfa1301956b5cededaa53fbce44bb9/pykingenie-1.0.22.tar.gz", hash = "sha256:5e7bb7de068b39519ad319b18db430e6e36aa82d9466e277b66afd339d2034c6", size = 299228, upload-time = "2026-11-20T19:17:20.98Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d7/af/3ae65c812c0a62e9750e371379a935e6cb224844cb24da5318456c3978a5/pykingenie-1.2.0.tar.gz", hash = "sha256:b0110a8443f30f72c5b42c0cb0b085e0a49ac414f6d180d40ac22596acd8faa6", size = 606471, upload-time = "2026-12-23T16:32:26.33Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/cb/f1abd7f0c8d366c6816b5ed2c1a980b758ad3a4be6da3a85493af9db1f18/pykingenie-1.0.22-py3-none-any.whl", hash = "sha256:440d075148c5c6f0a098e2bccc10febfb597b4e4255e3dd206f709672f73ec92", size = 179104, upload-time = "2026-11-20T19:17:19.893Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/3b/cd7c57d6616c28320f53ae144a20d08eb10611a199a5b2636606a00d5d59/pykingenie-1.2.0-py3-none-any.whl", hash = "sha256:9c7a6d01449fedee8f3bfe20c333d51ccc6b429e3c970813e796ba98f54042cc", size = 313637, upload-time = "2026-12-23T16:32:25.348Z" },
 ]
 
 [[package]]

@@ -17,11 +17,11 @@ DATA = Path(__file__).parent / "data" / "carterra_single_cycle"
 CSV = str(DATA / "carterra_rows.csv")
 INFO_SHEET = str(DATA / "Example Data Info Sheet - Carterra.xlsx")
 
-# Values from the notebook (pyKinGenie 1.0.22).
-NOTEBOOK_KD_UM = 0.022363
-NOTEBOOK_KOFF = 8.5807e-5
-NOTEBOOK_SMAX = 224.1835
-NOTEBOOK_LOO = {"Kd [µM]": "2.36e-02 ± 2.62e-03", "k_off [1/s]": "9.32e-05 ± 1.01e-05"}
+# Reference values from direct PyKinGenie 1.1.0 with global Smax.
+REFERENCE_KD_UM = 0.02245897
+REFERENCE_KOFF = 8.60352e-5
+REFERENCE_SMAX = 223.86753
+REFERENCE_LOO = {"Kd [µM]": "2.20e-02 ± 1.16e-03", "k_off [1/s]": "8.52e-05 ± 1.47e-06"}
 
 
 def value(result):
@@ -84,14 +84,14 @@ async def test_carterra_single_cycle_global_smax_with_tools_only():
             "fitting_model": "one_to_one", "fitting_region": "association_dissociation", "linked_smax": True,
         })
         [params] = await call("get_kinetics_fitting_results")
-        assert params["Kd [µM]"] == pytest.approx(NOTEBOOK_KD_UM, rel=1e-3)
-        assert params["k_off [1/s]"] == pytest.approx(NOTEBOOK_KOFF, rel=1e-3)
-        assert params["Smax"] == pytest.approx(NOTEBOOK_SMAX, rel=1e-3)
+        assert params["Kd [µM]"] == pytest.approx(REFERENCE_KD_UM, rel=1e-3)
+        assert params["k_off [1/s]"] == pytest.approx(REFERENCE_KOFF, rel=1e-3)
+        assert params["Smax"] == pytest.approx(REFERENCE_SMAX, rel=1e-3)
 
         message = await call("calc_leave_one_out_errors")
         assert "Successful fits: AE.A244. Failed fits: none." in message
         [loo] = await call("get_leave_one_out_results")
-        assert {key: loo[key] for key in NOTEBOOK_LOO} == NOTEBOOK_LOO
+        assert {key: loo[key] for key in REFERENCE_LOO} == REFERENCE_LOO
 
         for plot in ("plot_kinetic_traces", "plot_kinetics_residuals"):
             assert Path((await call(plot)).split(": ", 1)[1].strip()).is_file()
