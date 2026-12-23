@@ -297,6 +297,12 @@ available. The verdict is ``disabled`` if post-fit QC is off and
 ``not_evaluated`` if it is on but no verdict is available. Generate datasets
 with ``initiate_fitting_datasets`` before calling either tool.
 
+For a 1:1 kinetic fit, PyKinGenie can also estimate observed association
+rates (``k_obs``). If this calculation raises a warning, the message shows it
+separately for the affected dataset. The fit status and post-fit QC verdict
+stay unchanged. The structured response and saved submission keep these
+warnings in the dataset's ``warnings`` list.
+
 To rebuild specific samples after a sensor edit, pass their exact
 ``SampleID`` names in ``datasets`` to ``initiate_fitting_datasets``.
 Use the same filter on ``run_kinetics_fitting`` or ``run_steady_state_fitting``

@@ -144,6 +144,43 @@ async def test_default_fit_text_reports_actual_postfit_qc_and_reasons(prepared, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("force", [False, True])
+async def test_k_obs_warning_is_separate_from_fit_and_qc(prepared, monkeypatch, force):
+    fit = prepared.fittings["wt - imd"]
+    prepared.add_fitting(deepcopy(fit), "other")
+
+    def fail_rates():
+        raise RuntimeError("observed rates unavailable")
+
+    monkeypatch.setattr(fit, "fit_single_exponentials", fail_rates)
+    async with Client(mcp) as client:
+        with pytest.warns(UserWarning, match="wt - imd: k_obs"):
+            plain = await client.call_tool("run_kinetics_fitting", {"force": force})
+        with pytest.warns(UserWarning, match="wt - imd: k_obs"):
+            result = await client.call_tool("run_kinetics_fitting", {"force": force, "structured": True})
+        assert not plain.is_error and not result.is_error
+        report = result.structured_content["result"]
+    affected, other = report["datasets"]
+    [warning] = affected["reasons"]
+    assert "k_obs" in warning and "observed rates unavailable" in warning
+    for text in (plain.content[0].text, report["message"]):
+        assert f"Warning for wt - imd — {warning}" in text.splitlines()
+        assert text.count(warning) == 1
+        assert "Post-fit QC = pass" in text
+    assert affected["warnings"] == [warning]
+    assert affected["fit_status"] == "converged"
+    assert affected["postfit"] == {"flag": "pass", "reasons": []}
+    assert other["warnings"] == other["reasons"] == []
+    assert "warnings" not in report
+    saved = kg.get_qc_results(kind="kinetics", stage="postfit", detail="full")[0]["submission"]
+    assert saved["warnings"] == [warning]
+    assert saved["postfit"] == saved["native_postfit"] == affected["postfit"]
+
+    skipped = await kg.run_kinetics_fitting(compute_k_obs=False, structured=True)
+    assert "k_obs" not in skipped["message"] and not skipped["datasets"][0]["warnings"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["kinetics", "steady_state"])
 async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
     rows = kg.obtain_sample_info_table()[:8]
