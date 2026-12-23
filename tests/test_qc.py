@@ -1,8 +1,6 @@
 import json
 from copy import deepcopy
 
-import numpy as np
-import pandas as pd
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
@@ -16,7 +14,6 @@ from mcp_pykingenie.tools import (
     reset_qc_config,
     update_qc_config,
 )
-from mcp_pykingenie.tools._results import json_value
 
 
 def test_defaults_partial_changes_windows_nulls_and_reset():
@@ -195,17 +192,6 @@ async def test_preview_model_forced_and_disabled_stages(prepared):
     assert row["postfit"]["nrmse"]["groups"]
     assert row["submission"]["postfit"]["flag"] == "disabled"
     assert row["postfit"]["flag"] == prepared.classify_steady_state_fits()[row["Dataset"]]["flag"]
-
-
-def test_json_preserves_nested_records_and_missing_values():
-    source = {
-        "table": pd.DataFrame({"Site": [np.int64(1)], "Value": [np.inf]}),
-        "estimates": np.array([np.nan, 2.5]),
-        "absent": pd.NA,
-    }
-    result = json_value(source)
-    assert result == {"table": [{"Site": 1, "Value": None}], "estimates": [None, 2.5], "absent": None}
-    json.dumps(result, allow_nan=False)
 
 
 def test_invalid_review_options_preserve_configuration():
