@@ -209,7 +209,8 @@ async def test_invalid_trim_time_through_mcp_preserves_both_fits_and_loo():
 
 
 @pytest.mark.asyncio
-async def test_bivalent_analyte_model_runs_on_octet_example():
+@pytest.mark.parametrize("linked", [False, True])
+async def test_bivalent_analyte_model_runs_on_octet_example(linked):
     tools.load_octet_example()
     tools.align_association()
     tools.align_dissociation()
@@ -217,21 +218,23 @@ async def test_bivalent_analyte_model_runs_on_octet_example():
     df = pd.DataFrame(tools.obtain_sample_info_table())
     df["Select"] = [True] * 4 + [False] * (len(df) - 4)
     tools.initiate_fitting_datasets(df.to_dict(orient="records"))
-    message = await tools.run_kinetics_fitting(fitting_model="bivalent_analyte")
+    message = await tools.run_kinetics_fitting(fitting_model="bivalent_analyte", linked_smax=linked)
     assert "bivalent_analyte" in message
     params = tools.get_kinetics_fitting_results()
     assert params and any("k_a2" in key or "ka2" in key.lower() for key in params[0])
 
     async with Client(mcp) as client:
-        result = await client.call_tool("get_fitting_parameters", {"include_midpoints": True})
-        assert not result.is_error, result.content
-        rows = result.structured_content["result"]
-    assert rows
-    for row in rows:
-        fit = tools.PY_KINETICS.fittings[row["Dataset"]]
-        assert row["C50 [µM]"] == fit.C50
-        assert fit.C50_surface is not None
-        np.testing.assert_array_equal(row["C50_surface [µM]"], fit.C50_surface)
+        [fit] = tools.PY_KINETICS.fittings.values()
+        for tool in ("get_fitting_parameters", "get_kinetics_fitting_results"):
+            result = await client.call_tool(tool, {})
+            assert not result.is_error, result.content
+            rows = result.structured_content["result"]
+            assert len(rows) == (1 if linked else 4)
+            for row, midpoint in zip(rows, np.atleast_1d(fit.C50_surface), strict=True):
+                assert row["C50 (derived) [µM]"] == fit.C50
+                assert row["C50_surface (derived) [µM]"] == midpoint
+                expected = row["Kd1 [µM]"] / (2 + row["Rmax"] / row["(Derived) Kd2 [signal]"])
+                assert midpoint == pytest.approx(expected)
 
 
 def _load_two_experiments():
