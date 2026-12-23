@@ -30,3 +30,12 @@ def json_value(value):
     if value is pd.NA or (isinstance(value, float) and not math.isfinite(value)):
         return None
     return value
+
+
+def parameter_records(table, fit, *, include_midpoints):
+    """Return one record per fitted row without changing the saved table."""
+    if include_midpoints:
+        # PyKinGenie stores one C50 per fit and one surface midpoint per Rmax.
+        # assign broadcasts scalar values and aligns the array in fitted row order.
+        table = table.assign(**{"C50 (derived) [µM]": fit.C50, "C50_surface (derived) [µM]": fit.C50_surface})
+    return json_value(table)
