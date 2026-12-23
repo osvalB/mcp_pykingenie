@@ -51,7 +51,7 @@ def _submission(data, *, full=False):
     row["prefit"] = eligibility(
         row["prefit"], row["model"] if steady else "one_to_one", steady and settings.get("fit_sigma", False)
     )
-    for key in ("fit_key", "kind", "warnings"):
+    for key in ("fit_key", "kind"):
         row.pop(key)
     if not full:
         row.pop("qc_config")
@@ -93,13 +93,14 @@ def response(message, reports, structured, *, table_warning=None):
         line += ". " + _uncertainty.uncertainty_message(row["posterror"])
         if row["force"] or row["fit_status"] != "converged":
             for reason in row["reasons"]:
-                if reason not in qc["reasons"]:
+                if reason not in qc["reasons"] and reason not in row["warnings"]:
                     line += f" {reason}"
         if row["exclusion_details"]:
             line += f" Used {row['fitted_curves']} of {row['selected_curves']} curves."
             for entry in row["exclusion_details"]:
                 line += f" Excluded trace {entry['trace']} ({entry['reason']})."
         lines.append(line)
+        lines.extend(f"Warning for {row['Dataset']} — {warning}" for warning in row["warnings"])
     if table_warning:
         lines.append(f"Warning — {table_warning}")
     message = "\n".join(lines)
