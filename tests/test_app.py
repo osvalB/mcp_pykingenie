@@ -37,7 +37,7 @@ from mcp_pykingenie.paths import (
 from pykingenie.surface_exp import SurfaceBasedExperiment
 
 
-MIN_PYKINGENIE_VERSION = Version("1.1.0")
+MIN_PYKINGENIE_VERSION = Version("1.2.0")
 TEST_DATA_DIR = Path(__file__).parent / "data"
 
 
@@ -968,6 +968,7 @@ def _fake_fitting(**changes):
 
 def _use_fake_fittings(monkeypatch, **fittings):
     analyzer = SimpleNamespace(fittings=fittings, fittings_names=list(fittings))
+    analyzer.surface_results = lambda kind, **kwargs: analyzer
     monkeypatch.setattr(pykingenie_tools, "PY_KINETICS", analyzer)
 
 

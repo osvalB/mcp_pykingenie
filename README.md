@@ -187,7 +187,7 @@ Once connected through your MCP client, ask your AI assistant to run a flow like
 
 ## Surface quality control
 
-PyKinGenie 1.1.0 or later checks eligibility before fitting and reviews
+PyKinGenie 1.2.0 or later checks eligibility before fitting and reviews
 converged kinetic and steady-state fits automatically. Use
 `get_qc_results` to inspect the evidence for each dataset. For uncertainty,
 `calc_leave_one_out_errors` measures sensitivity to omitted curves and

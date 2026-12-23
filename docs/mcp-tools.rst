@@ -140,7 +140,8 @@ of input rows rescaled for each sample, including excluded injections.
 The three spellings of micromolar require no rescaling. Missing, ambiguous
 or unsupported units on a required row stop preparation and preserve existing fits.
 
-Set ``trim_time`` to a finite, nonnegative number of seconds. Zero keeps
+By default the saved CSV trim applies, or zero for new data. Set ``trim_time``
+to a finite, nonnegative number of seconds to override it. Zero keeps
 all points. A boolean, negative value, NaN or infinity stops preparation before
 any existing fits or uncertainty results are replaced.
 
@@ -485,6 +486,11 @@ history stay available.
      - Retrieve fitting results, including ``Kd``, ``k_off``, ``Smax``, and derived ``k_on``.
    * - ``get_fitting_parameters``
      - Retrieve parameters by dataset and family. Use ``include_qc=true`` for current quality flags.
+       Set ``include_midpoints=true`` to read saved ``C50 [µM]`` and
+       ``C50_surface [µM]`` values. For bivalent fits the first describes
+       first-arm binding and the second includes surface avidity. Multiple
+       surface midpoints follow the capacity order in the fit table.
+       Unavailable midpoints are null.
    * - ``get_correlation_matrices``
      - Retrieve the correlation matrix of the fitted parameters for each fitting dataset, for the latest ``kinetics`` (default) or ``steady_state`` fit. Correlations near ±1 mean two parameters trade off and cannot be determined separately.
    * - ``create_export_df``
@@ -503,50 +509,42 @@ After generating fitting datasets, call ``export_kingenie_surface_csv`` with
 ``export_type="raw"`` for the prepared measurements. Use ``export_type="fit"``
 after a kinetic fit that predicts both phases. Set ``dataset`` to export one
 dataset by name. The tool returns the path and trace numbers for each new file.
-Pass each path separately to ``import_binding_data``, or use PyKinGenie directly.
+By default, the export keeps all traces of a fitting dataset together in
+one file. This preserves shared parameters across runs and linked series.
+Use ``split_series=true`` only for readers that require a file per
+uninterrupted series. Fitting those pieces independently can change the
+parameter estimates.
+
+To repeat a fit in a fresh session, pass each path separately to
+``import_binding_data`` with a distinct experiment name. Then call
+``initiate_fitting_datasets`` and use the original model and fit settings.
+The measurements already include alignment and reference subtraction.
+Do not repeat those steps. Leave ``trim_time`` unset to use the saved
+trim. An explicit zero overrides it.
+
+PyKinGenie also restores the file directly.
 
 .. code-block:: python
 
-   import pykingenie
+   from pykingenie import KineticsAnalyzer, read_surface_fitter
 
-   analyzer = pykingenie.KineticsAnalyzer()
-   analyzer.load([path])
-   analyzer.merge_ligand_conc_df()
-   analyzer.generate_fittings(analyzer.combined_ligand_conc_df)
+   fit = read_surface_fitter(path)
+   analysis = KineticsAnalyzer()
+   analysis.add_fitting(fit, fit.sample_id)
+   analysis.submit_kinetics_fitting()
 
-The CSV uses ``Analyte_concentration_micromolar_constant`` for the phase
-concentration, which is zero during dissociation. To group points from both
-phases by injected dose, use ``Injection_concentration_micromolar``. The reader
-uses ``Smax`` as a group label. It carries no estimate of physical capacity.
+Declared ``SampleID`` values survive file renaming, including leading zeros.
+The batch loader fits matching IDs jointly, retaining separate clocks and
+cycle boundaries. Missing IDs use the filename stem, with numbered suffixes
+for collisions. A single legacy simulation keeps its ``simulation`` lookup.
+Conflicting trims require a shared trim or separate sample IDs.
 
-Independent injections from one dataset share a file. Each continuous
-single-cycle series gets its own file with one ``Cycle`` number per injection.
-An omitted injection splits a series. Check the returned warnings before
-refitting because the reader starts a new series at its first reading and
-cannot restore a previous starting occupancy. PyKinGenie assigns the sample
-name ``simulation`` on import. Restore the dataset names in the sample table
-before fitting multiple imported samples together.
-
-For a refit with recorded phase boundaries, check the first CSV row for
-``KineticsFitter_options``. The standard reader ignores this optional field.
-When present, pass its JSON values to PyKinGenie after loading the traces
-as above. This restores the recorded timing, trim and any requirement to
-estimate initial occupancy. Use the same model and fitting settings as before.
-
-.. code-block:: python
-
-   import json
-   import pandas as pd
-
-   options = json.loads(pd.read_csv(path, nrows=1).at[0, "KineticsFitter_options"])
-   traces = analyzer.fittings["simulation"]
-   restored = pykingenie.KineticsFitter(
-       traces.time_assoc_lst, traces.assoc_lst, traces.lig_conc_lst,
-       traces.time_disso_lst, traces.disso_lst, smax_id=traces.smax_id,
-       name_lst=traces.names, cycle_id=traces.cycle_id, **options,
-   )
-   restored.get_steady_state()
-   analyzer.add_fitting(restored, "simulation")
+Keep the first-row ``KineticsFitter_options`` field. It restores timing,
+occupancy restarts and QC baselines. After an omitted injection, the fitter
+estimates the starting occupancy at the next retained reading.
+``Analyte_concentration_micromolar_constant`` is zero during dissociation.
+Use ``Injection_concentration_micromolar`` for the dose across both phases.
+``Smax_ID`` identifies shared capacity groups.
 
 The files omit excluded signals, instrument settings, fit parameters and
 QC results. The JSON tools keep their existing

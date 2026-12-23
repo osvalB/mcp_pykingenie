@@ -1,4 +1,4 @@
-"""Tests for format detection, generic import and the fitting options of pykingenie 1.0.22."""
+"""Tests for format detection, generic import and PyKinGenie fitting options."""
 
 from pathlib import Path
 
@@ -221,6 +221,17 @@ async def test_bivalent_analyte_model_runs_on_octet_example():
     assert "bivalent_analyte" in message
     params = tools.get_kinetics_fitting_results()
     assert params and any("k_a2" in key or "ka2" in key.lower() for key in params[0])
+
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_fitting_parameters", {"include_midpoints": True})
+        assert not result.is_error, result.content
+        rows = result.structured_content["result"]
+    assert rows
+    for row in rows:
+        fit = tools.PY_KINETICS.fittings[row["Dataset"]]
+        assert row["C50 [µM]"] == fit.C50
+        assert fit.C50_surface is not None
+        np.testing.assert_array_equal(row["C50_surface [µM]"], fit.C50_surface)
 
 
 def _load_two_experiments():

@@ -1,29 +1,18 @@
-from mcp_pykingenie.mcp import mcp
-
-import os
 import json
-import math
+import os
 import warnings
-from collections import Counter
-from copy import copy
-from decimal import Decimal
-
-import pandas as pd
-from pydantic import BeforeValidator
-
-from ..server import PY_KINETICS, DATA_DIR, EXAMPLE_DATA_DIR
-from ._fit_sources import edit_message, invalidate_fits, record_sources, sensor_edits
-
-from ._fit_state import family_view, publish_preparation
-from ._kd_grids import KdGrid, validate_grids
-from . import _qc, _uncertainty
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from mcp.server.mcpserver.exceptions import ToolError
-
 import pykingenie
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
 
+from mcp_pykingenie.mcp import mcp
+from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
+
+from . import _qc, _uncertainty
+from ._results import family_view, json_value
 
 STEADY_STATE_FITTING_MODELS = {"one_to_one", "two_to_one", "two_to_one_heterogeneous_ligand"}
 
@@ -40,47 +29,32 @@ KINETIC_FITTING_MODEL_REGIONS = {
     "bivalent_analyte": {"association_dissociation"},
 }
 
+# Prevent the transport from coercing booleans or strings to doses.
+_Kd = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+KdGrid = Annotated[list[_Kd], Field(strict=True, min_length=1)]
+_grid = TypeAdapter(KdGrid)
+
+
+def _grid_input(name, values):
+    """Apply the same input schema to direct Python calls as to MCP requests."""
+    if values is None:
+        return None
+    try:
+        return _grid.validate_python(values)
+    except ValidationError as exc:
+        raise ToolError(f"{name} must be null or a nonempty list of finite, positive numbers.") from exc
+
+
 CORRELATION_KINDS = {"kinetics", "steady_state"}
 
-_DOSE_COLUMN = "[Analyte] (μM)"
-_TO_MICROMOLAR = {
-    "M": 1_000_000,
-    "mM": 1000,
-    "μM": 1,
-    "µM": 1,
-    "uM": 1,
-    "nM": Decimal("0.001"),
-    "pM": Decimal("0.000001"),
-}
-_DOSE_UNITS = {f"[Analyte] ({unit})": unit for unit in _TO_MICROMOLAR}
-_DOSE_REQUIREMENT = (
-    "Provide one finite, nonnegative analyte concentration in a single [Analyte] (unit) column. "
-    "Use M, mM, μM, µM, uM, nM or pM. The value must be representable in μM."
-)
 
-
-def _normalize_dose(row: dict[str, Any]) -> str | None:
-    """Normalize a copied row before pandas combines differently labeled columns."""
-    keys = [key for key in row if "[Analyte]" in key]
-    if len(keys) != 1:
-        return None
-    key = keys[0]
-    unit = _DOSE_UNITS.get(key.strip())
-    value = row[key]
-    if unit is None or type(value) not in (int, float) or value < 0:
-        return None
-    # QC counts distinct doses. Scale in decimal so that 0.00013 mM and
-    # 0.13 μM produce exactly the same floating-point concentration.
-    try:
-        dose = float(Decimal(str(value)) * _TO_MICROMOLAR[unit])
-    except (ValueError, OverflowError):
-        return None
-    # Underflow must never turn a positive injection into a zero-dose reference.
-    if not math.isfinite(dose) or (value > 0 and dose == 0):
-        return None
-    del row[key]
-    row[_DOSE_COLUMN] = dose
-    return unit
+def _edit_message():
+    """Describe the datasets removed by the most recent PyKinGenie edit."""
+    result = PY_KINETICS.last_invalidation
+    if not result["removed"]:
+        return ""
+    message = f" Fitting datasets were cleared ({', '.join(result['removed'])})."
+    return message + "".join(f" Warning: {warning}" for warning in result["warnings"])
 
 
 def _reject_boolean_time(value):
@@ -120,288 +94,6 @@ def resolve_experiment_name(experiment_id: str) -> str | None:
     return _resolve_name(experiment_id, PY_KINETICS.experiment_names)
 
 
-_LOCATION_DEFAULTS = {"Replicate": 1, "Analyte_location": 0, "Loading_location": 0}
-
-
-def _validate_locations(row, columns, prefix):
-    """Use PyKinGenie's defaults only for columns omitted from the selection."""
-    for key, minimum in _LOCATION_DEFAULTS.items():
-        if key not in row:
-            if key in columns:
-                raise ValueError(f"{prefix}: {key} is missing from this row.")
-            row[key] = minimum
-        if type(row[key]) is not int or row[key] < minimum:
-            raise ValueError(f"{prefix}: {key} must be an integer of at least {minimum}.")
-
-
-def _sample_id(row):
-    sample = row.get("SampleID")
-    return sample if isinstance(sample, str) and sample.strip() else None
-
-
-def _acquisition_key(name, row):
-    """Identify a recorded series independently of the user-supplied cycle ID."""
-    find_start = getattr(PY_KINETICS.experiments[name], "_association_cycle_start", None)
-    if find_start is None:
-        return None
-    start = find_start(row["Loading_location"], row["Analyte_location"], row["Replicate"])
-    return (name, row["Sensor"], start) if start is not None else None
-
-
-def _index_selected_cycle(selected, row):
-    """Keep explicit links and physical acquisitions for checking incomplete history."""
-    name = row["Experiment"]
-    sample = row["SampleID"]
-    cycle = row.get("Cycle_ID")
-    acquisition = _acquisition_key(name, row)
-    # Index both the named sample and an unnamed lookup for checking missing
-    # SampleIDs. Keep the declared IDs so incomplete rows can be rejected.
-    for owner in (sample, None):
-        if cycle is not None:
-            explicit = selected.setdefault((owner, cycle), {})
-            explicit.setdefault((name, cycle), set()).add((sample, cycle))
-        if acquisition is not None:
-            recorded = selected.setdefault((owner, None), {})
-            recorded.setdefault(acquisition, set()).add((sample, cycle))
-
-
-def _resolve_excluded_step(row, prefix, valid_dose, selected, columns) -> int | None:
-    """Resolve a verified history row to its step, or skip unrelated cycles."""
-    sample, cycle_id = _sample_id(row), row.get("Cycle_ID")
-    cycles = selected.get((sample, cycle_id))
-    if not cycles:
-        return None
-
-    experiments = PY_KINETICS.experiments
-    name = row.get("Experiment")
-    known = isinstance(name, str) and bool(name.strip()) and name in experiments
-    if known and not any(cycle[0] == name for cycle in cycles):
-        return None
-
-    label = "excluded injection" if sample is not None else "injection"
-    prefix = f"{prefix}: {label} in a selected cycle"
-    sensor = row.get("Sensor")
-    if not isinstance(sensor, str) or not sensor.strip():
-        raise ValueError(f"{prefix}: Sensor must not be empty.")
-    # Explicit IDs link sensors. An inferred cycle cannot cross a sensor or
-    # experiment boundary, even when another sensor has the same step numbers.
-    if cycle_id is None and not any(
-        cycle[1] == sensor and (not known or cycle[0] == name) for cycle in cycles
-    ):
-        return None
-
-    supplied = _LOCATION_DEFAULTS.keys() & row.keys()
-    _validate_locations(row, columns, prefix)
-    names = [name] if known else PY_KINETICS.experiment_names
-    candidates = [n for n in names if sensor in experiments[n].sensor_names]
-    if not candidates:
-        raise ValueError(f"{prefix}: Sensor {sensor!r} was not found in the specified experiment.")
-
-    # Validate the acquisition itself. Excluded steps can lack signal readings.
-    matches = {}
-    for candidate in candidates:
-        try:
-            matches[candidate] = experiments[candidate]._association_step_index(
-                row["Loading_location"], row["Analyte_location"], row["Replicate"]
-            )
-        except (IndexError, KeyError, ValueError):
-            continue
-    if not matches:
-        raise ValueError(
-            f"{prefix}: no association step on Sensor {sensor!r} matches "
-            f"Analyte_location={row['Analyte_location']}, Loading_location={row['Loading_location']}, "
-            f"Replicate={row['Replicate']}."
-        )
-    linked = set()
-    for candidate in matches:
-        key = (candidate, cycle_id) if cycle_id is not None else _acquisition_key(candidate, row)
-        linked.update(cycles.get(key, ()))
-    if not linked:
-        return None  # A different acquisition on the same sensor.
-    if sample is None:
-        samples = ", ".join(sorted({owner for owner, _ in linked}))
-        raise ValueError(f"{prefix}: SampleID must be a nonempty string. This injection could belong to {samples}.")
-    if cycle_id is None and any(cycle is not None for _, cycle in linked):
-        raise ValueError(f"{prefix}: Cycle_ID is required because this acquisition uses explicit cycle IDs.")
-    if len(matches) != 1 or ("Experiment" in row and not known):
-        raise ValueError(f"{prefix}. Set Experiment to the name of a loaded experiment.")
-    # An optional column supplied only on a relevant exclusion is still
-    # required on the selected traces. Unrelated rows cannot introduce it.
-    missing = supplied - columns
-    if missing:
-        raise ValueError(f"{prefix}: {min(missing)} is missing from the selected traces.")
-    if not valid_dose:
-        raise ValueError(f"{prefix}. {_DOSE_REQUIREMENT} Use zero only for a known reference.")
-    row["Experiment"], step = next(iter(matches.items()))
-    return step
-
-
-def _check_measurement(row, index, step, measurement_rows):
-    """Index selected steps first, then check retained history against them."""
-    # A zero location is a wildcard. Different selectors can resolve to the same step.
-    key = (row["SampleID"], row["Experiment"], row["Sensor"], step)
-    if key in measurement_rows:
-        first, second = sorted((measurement_rows[key], index))
-        conflict = "" if row["Select"] else " with conflicting selections (selected and excluded)"
-        raise ValueError(
-            f"Sample rows {first} and {second} for {row['SampleID']!r} refer to the same "
-            f"measurement in experiment {row['Experiment']!r} on sensor {row['Sensor']!r}{conflict}. "
-            "Remove the duplicate or assign it to a different SampleID."
-        )
-    if row["Select"]:
-        measurement_rows[key] = index
-
-
-def _include_sample_row(row, requested):
-    """Keep unidentified injections until their acquisition can be checked."""
-    if not isinstance(row, dict):
-        return False
-    sample = _sample_id(row)
-    if sample is not None:
-        return sample in requested
-    return type(row.get("Select")) is bool
-
-
-def prepare_sample_rows(
-    sample_info: list[Any], datasets: list[str] | None = None, *, conversions: Counter | None = None
-) -> list[dict[str, Any]]:
-    """
-    Validate the selection and preserve injection history for PyKinGenie.
-
-    Only selected positive doses need complete traces. PyKinGenie uses the
-    remaining rows to identify cycle starts and gaps in the selected traces.
-
-    Parameters
-    ----------
-    sample_info : list
-        Records from ``obtain_sample_info_table``, possibly edited.
-    datasets : list of str, optional
-        Sample IDs to regenerate, including their omitted injection rows.
-    conversions : Counter, optional
-        Count rescaled input rows by sample and source unit for the preparation message.
-
-    Returns
-    -------
-    list of dict
-        Injection records with resolved experiment names and selection flags.
-
-    Raises
-    ------
-    ValueError
-        If a row is invalid, matches no or several experiments, or no row is
-        selected.
-    """
-    if not isinstance(sample_info, list) or not sample_info:
-        raise ValueError("Provide sample metadata with at least one selected, positive-concentration trace.")
-
-    # Keep the one-based positions from the supplied table, including when
-    # excluded injections are checked after the selected rows.
-    numbered_rows = list(enumerate(sample_info, 1))
-    if datasets is not None:
-        if not isinstance(datasets, list) or not datasets or any(not isinstance(name, str) or not name.strip() for name in datasets):
-            raise ValueError("Specify at least one nonempty dataset name or omit datasets to replace all.")
-        requested = set(datasets)
-        # Filter by sample before validating traces. An unrelated, edited
-        # sensor can be absent, and unselected injections still carry history.
-        numbered_rows = [(index, row) for index, row in numbered_rows if _include_sample_row(row, requested)]
-
-    normalized = []
-    columns = set()
-    for index, original in numbered_rows:
-        prefix = f"Sample row {index}"
-        sample_id = _sample_id(original) if isinstance(original, dict) else None
-        if sample_id is not None:
-            prefix += f" ({sample_id})"
-        if not isinstance(original, dict) or type(original.get("Select")) is not bool:
-            raise ValueError(f"{prefix}: Select must be true or false.")
-        row = original.copy()
-        cycle = row.get("Cycle_ID")
-        if "Cycle_ID" in row and (pd.isna(cycle) or (isinstance(cycle, str) and not cycle.strip())):
-            row["Cycle_ID"] = None
-        if datasets is not None and sample_id is None:
-            # Validate the acquisition against the requested cycles below.
-            # An unidentified row must never supply a trace or define columns.
-            row["Select"] = False
-            normalized.append((index, prefix, row, False))
-            continue
-        unit = _normalize_dose(row)
-        if row["Select"] and unit is None:
-            raise ValueError(f"{prefix}: {_DOSE_REQUIREMENT}")
-        row["Select"] = row["Select"] and row[_DOSE_COLUMN] > 0
-        if conversions is not None and unit is not None and _TO_MICROMOLAR[unit] != 1:
-            sample = row.get("SampleID")
-            if isinstance(sample, str):
-                conversions[sample, unit] += 1
-
-        normalized.append((index, prefix, row, unit is not None))
-        if row["Select"]:
-            columns.update(row)
-
-    measurement_rows = {}
-    selected = {}
-    for index, prefix, row, _ in normalized:
-        if not row["Select"]:
-            continue
-
-        for key in ("Sensor", "SampleID"):
-            if not isinstance(row.get(key), str) or not row[key].strip():
-                raise ValueError(f"{prefix}: {key} must not be empty.")
-
-        if type(row.get("Smax_ID")) is not int or row["Smax_ID"] < 0:
-            raise ValueError(f"{prefix}: Smax_ID must be an integer of at least 0.")
-        _validate_locations(row, columns, prefix)
-
-        names = PY_KINETICS.experiment_names
-        if "Experiment" in row:
-            if row["Experiment"] not in names:
-                raise ValueError(f"{prefix}: experiment {row['Experiment']!r} is not loaded.")
-            names = [row["Experiment"]]
-
-        candidates = []
-        for name in names:
-            experiment = PY_KINETICS.experiments[name]
-            try:
-                available = all(len(experiment.get_step_xy(
-                    row["Sensor"], row["Loading_location"], row["Analyte_location"],
-                    step_type=phase, replicate=row["Replicate"], type=axis,
-                )) for phase in ("ASSOC", "DISASSOC") for axis in ("x", "y"))
-            except (ValueError, IndexError, KeyError, TypeError):
-                available = False
-            if available:
-                candidates.append(name)
-
-        if not candidates:
-            raise ValueError(f"{prefix}: no loaded experiment contains sensor {row['Sensor']!r}, analyte location "
-                             f"{row['Analyte_location']}, loading location {row['Loading_location']}, replicate "
-                             f"{row['Replicate']} with association and dissociation data.")
-        if len(candidates) > 1:
-            raise ValueError(f"{prefix}: the trace matches several experiments ({', '.join(candidates)}). "
-                             "Set Experiment in the sample metadata.")
-        row["Experiment"] = candidates[0]
-
-        experiment = PY_KINETICS.experiments[row["Experiment"]]
-        step = experiment._association_step_index(row["Loading_location"], row["Analyte_location"], row["Replicate"])
-        _check_measurement(row, index, step, measurement_rows)
-        _index_selected_cycle(selected, row)
-
-    if datasets is not None:
-        missing = requested - {row["SampleID"] for _, _, row, _ in normalized if row["Select"]}
-        if missing:
-            raise ValueError(f"No selected positive-concentration trace for datasets: {', '.join(sorted(missing))}.")
-    if not measurement_rows:
-        raise ValueError("Select at least one trace with a positive analyte concentration.")
-    # Earlier omissions can depend on later selections. Preserve input order.
-    rows = []
-    for index, prefix, row, valid_dose in normalized:
-        if not row["Select"]:
-            step = _resolve_excluded_step(row, prefix, valid_dose, selected, columns)
-            if step is None:
-                continue
-            _check_measurement(row, index, step, measurement_rows)
-        rows.append(row)
-    return rows
-
-
 def current_hour_min_sec():
     """
     Get the current time in HH-MM-SS format.
@@ -436,7 +128,6 @@ def import_octet_experiment_base(folder: str = '.', exp_name: str = 'Experiment'
     str
         Confirmation message naming the imported folder.
     """
-
     # Find if full path is provided or just the folder name
     if os.path.isabs(folder):
         folder_path = folder
@@ -452,9 +143,8 @@ def import_octet_experiment_base(folder: str = '.', exp_name: str = 'Experiment'
     octet.read_sample_plate_info(files)
 
     PY_KINETICS.add_experiment(octet, exp_name)
-    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Octet experiment added from {folder}." + edit_message(notices)
+    return f"Octet experiment added from {folder}." + _edit_message()
 
 
 @mcp.tool()
@@ -485,7 +175,6 @@ def list_files_in_folder(folder: str = '') -> list[str]:
     list
         A list of file names in the data directory.
     """
-
     if not folder:
         raise FileNotFoundError("No folder provided. Please specify a folder.")
 
@@ -537,9 +226,8 @@ def import_kingenie_surface_csv(csv: str, exp_name: str = 'Experiment') -> str:
         exp_name = exp_name + str(len(PY_KINETICS.experiment_names))
 
     PY_KINETICS.add_experiment(exp, exp_name)
-    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Experiment added from {csv}." + edit_message(notices)
+    return f"Experiment added from {csv}." + _edit_message()
 
 
 def resolve_data_path(path: str) -> str:
@@ -760,7 +448,6 @@ def import_binding_data(
             formats = ", ".join(sorted({kind for _, kind in pairs}))
             raise ToolError(f"Import failed ({formats}): {exc}") from None
 
-    notices = invalidate_fits(PY_KINETICS, {experiment.name})
     formats = ", ".join(sorted({kind for _, kind in pairs}))
     lines = [
         f"Experiment '{experiment.name}' imported ({formats}) from {len(pairs)} file(s).",
@@ -777,7 +464,7 @@ def import_binding_data(
     messages = list(dict.fromkeys(str(w.message) for w in caught))
     if messages:
         lines.append("Warnings:\n- " + "\n- ".join(messages))
-    return "\n".join(lines) + edit_message(notices)
+    return "\n".join(lines) + _edit_message()
 
 
 @mcp.tool()
@@ -800,7 +487,6 @@ def import_octet_experiment(folder: str = '.', exp_name: str = 'Experiment') -> 
     str
         Confirmation message naming the imported folder.
     """
-
     return import_octet_experiment_base(folder, exp_name)
 
 
@@ -828,7 +514,6 @@ def import_gator_experiment(folder: str = '.', exp_name: str = 'Experiment') -> 
     str
         Confirmation message naming the imported folder or zip stem.
     """
-
     # Find if full path is provided or just the folder name
     if os.path.isabs(folder):
         folder_path = folder
@@ -854,9 +539,8 @@ def import_gator_experiment(folder: str = '.', exp_name: str = 'Experiment') -> 
     gator.read_all_gator_data(files)
 
     PY_KINETICS.add_experiment(gator, exp_name)
-    notices = invalidate_fits(PY_KINETICS, {exp_name})
 
-    return f"Gator experiment added from {folder}." + edit_message(notices)
+    return f"Gator experiment added from {folder}." + _edit_message()
 
 
 @mcp.tool()
@@ -893,7 +577,6 @@ def get_legends_table() -> list[dict[str, Any]]:
         JSON records for a DataFrame with ``Internal_ID``, ``Color``,
         ``Legend``, and ``Show`` columns.
     """
-
     labels = PY_KINETICS.get_experiment_properties('sensor_names')
     ids = PY_KINETICS.get_experiment_properties('sensor_names_unique')
 
@@ -902,7 +585,7 @@ def get_legends_table() -> list[dict[str, Any]]:
     ids = [item for sublist in ids for item in sublist]
 
     df = pykingenie.get_plotting_df(ids, labels)
-    return df.to_dict(orient="records")
+    return json_value(df)
 
 
 @mcp.tool()
@@ -952,8 +635,7 @@ def delete_experiment(experiment_ids: list[str] | str) -> str:
     PY_KINETICS.delete_experiment(names)
 
     message = f"Deleted experiment(s): {', '.join(names)}."
-    notices = invalidate_fits(PY_KINETICS, set(names))
-    message += edit_message(notices)
+    message += _edit_message()
     remaining = PY_KINETICS.experiment_names
     return message + (f" Still loaded: {', '.join(remaining)}." if remaining else " No experiments are loaded.")
 
@@ -988,7 +670,6 @@ def align_association(experiment_id: str = '1',
     str
         A confirmation message.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
@@ -997,12 +678,12 @@ def align_association(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
-        experiment.align_association(sensor_names, in_place, new_names)
+    experiment = PY_KINETICS.experiments[experiment_name]
+    experiment.align_association(sensor_names, in_place, new_names)
 
     # Print the message with the experiment and sensor names
     return (f"Association phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
-            + edit_message(notices))
+            + _edit_message())
 
 
 @mcp.tool()
@@ -1034,7 +715,6 @@ def subtract_reference(experiment_id: str = '1', list_of_sensor_names: list[str]
     str
         A confirmation message.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
@@ -1050,14 +730,14 @@ def subtract_reference(experiment_id: str = '1', list_of_sensor_names: list[str]
     if not list_of_sensor_names:
         list_of_sensor_names = [s for s in sensor_names if s != reference_sensor]
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (experiment, notices):
-        experiment.subtraction(list_of_sensor_names, reference_sensor, inplace)
+    experiment = PY_KINETICS.experiments[experiment_name]
+    experiment.subtraction(list_of_sensor_names, reference_sensor, inplace)
 
     # Obtain the new names of the sensors after subtraction
     new_sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     return (f"Reference sensor '{reference_sensor}' subtracted from sensors: {list_of_sensor_names}. "
-            f"New sensor names: {new_sensor_names}." + edit_message(notices))
+            f"New sensor names: {new_sensor_names}." + _edit_message())
 
 
 @mcp.tool()
@@ -1065,35 +745,32 @@ def average_sensors(
     experiment_id: str = '1',
     list_of_sensor_names: list[str] | None = None,
     sensor_output_name: str = 'average') -> str:
-
     """
-    Average signal values of selected sensors from a specific experiment
+    Average replicate sensors with matching samples, doses and ligand densities.
 
     Parameters
     ----------
     experiment_id : str
-        Name or 1-based index of the experiment to modify. 
+        Name or 1-based index of the experiment to modify.
     list_of_sensor_names : list
-        A list of sensor names to subtract the reference from.
+        Names of replicate sensors to average.
         If no names are provided, all sensors will be used.
     sensor_output_name : str
-        Name of the new sensor that contains the averaged traces 
+        Name of the new sensor that contains the averaged traces
 
     Returns
     -------
     str
         A confirmation message.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
 
-    # If no sensor names are provided, use all sensors in the experiment, different from the reference sensor
     sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
     if not list_of_sensor_names:
-        list_of_sensor_names = [s for s in sensor_names ]
+        list_of_sensor_names = list(sensor_names)
 
     try:
         PY_KINETICS.experiments[experiment_name].average(list_of_sensor_names, sensor_output_name)
@@ -1109,7 +786,6 @@ def average_sensors(
 def delete_sensors(
     experiment_id: str = "1",
     list_of_sensor_names: list[str] | None = None) -> str:
-
     """
     Delete sensor traces from a given experiment.
 
@@ -1126,7 +802,6 @@ def delete_sensors(
     str
         Message describing the result.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment '{experiment_id}' not found in KinGenie."
@@ -1149,32 +824,13 @@ def delete_sensors(
             f"'{experiment_name}'. Available sensors: {list(sensor_names)}."
         )
 
-    # Find indices and sort descending
-    indexes = sorted(
-        [
-            i for i, name in enumerate(sensor_names)
-            if name in list_of_sensor_names
-        ],
-        reverse=True,
-    )
-
-    # Delete corresponding traces
-    for i in indexes:
-        experiment.xs.pop(i)
-        experiment.ys.pop(i)
-
-    # Update sensor names once
-    experiment.sensor_names = [s for i, s in enumerate(sensor_names) if i not in indexes]
-    experiment.create_unique_sensor_names()
-    metadata = experiment.ligand_conc_df
-    if metadata is not None:
-        experiment.ligand_conc_df = metadata[metadata["Sensor"].isin(experiment.sensor_names)].copy()
-    notices = invalidate_fits(PY_KINETICS, {experiment_name}, set(list_of_sensor_names))
+    count = len(set(list_of_sensor_names))
+    experiment.delete_sensors(list_of_sensor_names)
 
     return (
-        f"Successfully deleted {len(indexes)} sensor(s) "
+        f"Successfully deleted {count} sensor(s) "
         f"({', '.join(list_of_sensor_names)}) "
-        f"from experiment '{experiment_name}'." + edit_message(notices)
+        f"from experiment '{experiment_name}'." + _edit_message()
     )
 
 @mcp.tool()
@@ -1230,12 +886,11 @@ def subtract_experiment(experiment_id: str = '1',
 
     only_interaction = compatibility_type == "interaction"
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (_, notices):
-        target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction=only_interaction)
+    target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction=only_interaction)
 
     return (
         f"Experiment '{reference_experiment_name}' subtracted from experiment "
-        f"'{experiment_name}'. New sensor names: {target_experiment.sensor_names}." + edit_message(notices)
+        f"'{experiment_name}'. New sensor names: {target_experiment.sensor_names}." + _edit_message()
     )
 
 
@@ -1273,18 +928,18 @@ def subtract_sensor_columns(experiment_id: str = '1',
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
 
-    with sensor_edits(PY_KINETICS, experiment_name, inplace) as (experiment, notices):
-        subtraction_messages = experiment.subtraction_by_column(
-            sensors_column_one,
-            sensors_column_two,
-            inplace=inplace,
-        )
+    experiment = PY_KINETICS.experiments[experiment_name]
+    subtraction_messages = experiment.subtraction_by_column(
+        sensors_column_one,
+        sensors_column_two,
+        inplace=inplace,
+    )
 
     return (
         f"Sensor column {sensors_column_two} subtracted from column "
         f"{sensors_column_one} for experiment '{experiment_name}'. "
         f"Operations: {subtraction_messages}. "
-        f"New sensor names: {experiment.sensor_names}." + edit_message(notices)
+        f"New sensor names: {experiment.sensor_names}." + _edit_message()
     )
 
 @mcp.tool()
@@ -1295,11 +950,12 @@ def inter_step_correction(experiment_id: str = '1',
                         npoints: int = 2) -> str:
     """
     Perform the inter-step correction by shifting the association phase in a PyKinGenie experiment.
+
     This process step assumes that the baseline and dissociation phases were carried out in the same well.
 
     Note: in the Octet software, this is called "Inter-Step Correction" with the option "Align data to Dissociation Step"
 
-    This calls ``SurfaceBasedExperiment.assoc_inter_step_correction``. PyKinGenie 
+    This calls ``SurfaceBasedExperiment.assoc_inter_step_correction``. PyKinGenie
     moves the association traces to match the beginning of the dissociation phase.
 
     Parameters
@@ -1322,7 +978,6 @@ def inter_step_correction(experiment_id: str = '1',
     str
         A confirmation message.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
@@ -1331,12 +986,12 @@ def inter_step_correction(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
-        experiment.assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
+    experiment = PY_KINETICS.experiments[experiment_name]
+    experiment.assoc_inter_step_correction(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
     return (f"Inter-step correction (shift association) done for experiment: {experiment_name} "
-            f"with sensors: {', '.join(sensor_names)}." + edit_message(notices))
+            f"with sensors: {', '.join(sensor_names)}." + _edit_message())
 
 @mcp.tool()
 def align_dissociation(experiment_id: str = '1',
@@ -1347,7 +1002,7 @@ def align_dissociation(experiment_id: str = '1',
     """
     Align dissociation phases for selected sensors in a PyKinGenie experiment.
 
-    This calls ``SurfaceBasedExperiment.align_dissociation``. PyKinGenie shifts the 
+    This calls ``SurfaceBasedExperiment.align_dissociation``. PyKinGenie shifts the
     dissociation traces to match the end of the association phase.
 
     Parameters
@@ -1370,7 +1025,6 @@ def align_dissociation(experiment_id: str = '1',
     str
         A confirmation message.
     """
-
     experiment_name = resolve_experiment_name(experiment_id)
     if experiment_name is None:
         return f"Experiment with index {experiment_id} not found in kingenie."
@@ -1379,12 +1033,12 @@ def align_dissociation(experiment_id: str = '1',
     if not sensor_names:
         sensor_names = PY_KINETICS.experiments[experiment_name].sensor_names
 
-    with sensor_edits(PY_KINETICS, experiment_name, in_place) as (experiment, notices):
-        experiment.align_dissociation(sensor_names, in_place, new_names, npoints)
+    experiment = PY_KINETICS.experiments[experiment_name]
+    experiment.align_dissociation(sensor_names, in_place, new_names, npoints)
 
     # Print the message with the experiment and sensor names
     return (f"Dissociation phase aligned for experiment: {experiment_name} with sensors: {', '.join(sensor_names)}."
-            + edit_message(notices))
+            + _edit_message())
 
 
 @mcp.tool()
@@ -1404,24 +1058,17 @@ def obtain_sample_info_table() -> list[dict[str, Any]]:
     str
         JSON records for the merged ligand-concentration DataFrame.
     """
-
-    # PyKinGenie fills Experiment with each experiment's internal name, but
-    # generate_fittings looks experiments up by the name they were loaded with.
-    for name, experiment in PY_KINETICS.experiments.items():
-        if getattr(experiment, "ligand_conc_df", None) is not None:
-            experiment.ligand_conc_df["Experiment"] = name
-
     PY_KINETICS.merge_ligand_conc_df()
     df = PY_KINETICS.combined_ligand_conc_df
     names = PY_KINETICS.experiment_names
     if "Experiment" not in df.columns and len(names) == 1:
         df = df.assign(Experiment=names[0])
-    return df.to_dict(orient="records")
+    return json_value(df)
 
 
 @mcp.tool()
 def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = None,
-                              trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] = 0,
+                              trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] | None = None,
                               steady_state_model: str = "one_to_one",
                               fit_sigma: bool = False,
                               structured: bool = False,
@@ -1474,11 +1121,12 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         Sample metadata records, or a JSON string with them. Validation
         errors identify the original one-based row and its SampleID when
         available, even when regenerating only selected datasets.
-    trim_time : float
+    trim_time : float, optional
         Finite, nonnegative number of seconds to omit from the start of each
         association and dissociation in kinetic fits. For example, use 1-5 s
         to skip the SPR bulk refractive index spike. The points are still
-        plotted and the models start at the original step times. Default 0.
+        plotted and the models start at the original step times. Omit to use
+        the saved CSV trim or zero for new data.
         Invalid values leave existing fits and uncertainty results unchanged.
     steady_state_model : str
         Model for the eligibility preview. Use the same model on submission.
@@ -1498,57 +1146,56 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     str or dict
         Dataset names or a message with per-dataset pre-fit checks.
     """
-
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
         raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
-    if isinstance(trim_time, bool) or not math.isfinite(trim_time) or trim_time < 0:
-        raise ToolError("trim_time must be a finite, nonnegative number of seconds.")
-
     if sample_info is None:
-        sample_info = obtain_sample_info_table()
+        sample_info = obtain_sample_info_table() if PY_KINETICS.experiment_names else []
+    if isinstance(sample_info, str):
+        try:
+            sample_info = json.loads(sample_info)
+        except json.JSONDecodeError as exc:
+            raise ToolError("Sample metadata is not valid JSON.") from exc
 
+    # Omission lets the library restore the saved trim. Explicit zero overrides it.
+    timing = {} if trim_time is None else {"trim_time": trim_time}
     try:
-        if isinstance(sample_info, str):
-            try:
-                sample_info = json.loads(sample_info)
-            except json.JSONDecodeError as exc:
-                raise ValueError("Sample metadata is not valid JSON.") from exc
-        conversions = Counter()
-        rows = prepare_sample_rows(sample_info, datasets, conversions=conversions)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from None
+        prepared = PY_KINETICS.prepare_surface_fittings(
+            sample_info,
+            require_both_phases=True,
+            datasets=datasets,
+            preview=structured,
+            steady_state_model=steady_state_model,
+            fit_sigma=fit_sigma,
+            **timing,
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ToolError(str(exc)) from exc
 
-    # PyKinGenie assigns a fresh registry, QC mapping and combined results
-    # table on generation. Share the measurements until the preview succeeds.
-    staged = copy(PY_KINETICS)
-    table = pd.DataFrame(rows)
-    staged.generate_fittings(table, trim_time=trim_time, append=datasets is not None)
-    record_sources(staged, table)
-
-    fitting_names = staged.fittings_names if datasets is None else list(dict.fromkeys(datasets))
-
-    # The preview covers only the new fitters.
     message = "Fitting datasets generated with the following names:\n"
-    for name in fitting_names:
+    for name in prepared["generated"]:
         message += f"- {name}\n"
-    for (sample, unit), count in conversions.items():
-        if sample in fitting_names:
-            factor = _TO_MICROMOLAR[unit]
-            message += f"Converted {unit} to μM (×{factor}) for {sample} in {count} row{'s' if count != 1 else ''}.\n"
-
+    for conversion in prepared["conversions"]:
+        count = conversion["rows"]
+        factor = f"{conversion['factor']:.6f}".rstrip("0").rstrip(".")
+        message += (
+            f"Converted {conversion['unit']} to μM (×{factor}) for {conversion['sample']} "
+            f"in {count} row{'s' if count != 1 else ''}.\n"
+        )
+    if prepared["retained"]:
+        message += f"Retained existing datasets: {', '.join(prepared['retained'])}.\n"
+    if not structured:
+        return message
+    rows = [
+        {
+            "Dataset": name,
+            "prefit": _qc.eligibility(prepared["prefit"].get(name, {}), steady_state_model, fit_sigma),
+        }
+        for name in prepared["generated"]
+    ]
+    result = {"message": message, "datasets": rows}
     if datasets is not None:
-        generated = set(fitting_names)
-        retained = [name for name in staged.fittings_names if name not in generated]
-        if retained:
-            message += f"Retained existing datasets: {', '.join(retained)}.\n"
-
-    if structured:
-        preview = _qc.prefit(staged, fitting_names, steady_state_model, fit_sigma)
-        result = {"message": message, "datasets": [{"Dataset": name, "prefit": data} for name, data in preview.items()]}
-        if datasets is not None:
-            result["retained_datasets"] = retained
-    publish_preparation(PY_KINETICS, staged)
-    return result if structured else message
+        result["retained_datasets"] = prepared["retained"]
+    return result
 
 
 @mcp.tool()
@@ -1602,7 +1249,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
 
     message = f"Steady-state fitting submitted with model: {steady_state_model}"
     if steady_state_model == "two_to_one":
-        message += ", fit sigma: {}".format(fit_sigma)
+        message += f", fit sigma: {fit_sigma}"
     return _qc.response(message + ".", outcomes, structured, table_warning=table_warning)
 
 
@@ -1679,7 +1326,6 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     str or dict
         Submission message or a message with dataset records.
     """
-
     valid_regions = KINETIC_FITTING_MODEL_REGIONS.get(fitting_model)
     if valid_regions is None:
         valid_models = ", ".join(sorted(KINETIC_FITTING_MODEL_REGIONS))
@@ -1696,7 +1342,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
         )
 
     if fitting_model == "two_to_one_heterogeneous_ligand":
-        Kd1_values, Kd2_values = validate_grids(Kd1_values, Kd2_values)
+        Kd1_values = _grid_input("Kd1_values", Kd1_values)
+        Kd2_values = _grid_input("Kd2_values", Kd2_values)
 
     outcomes, table_warning = _qc.submit(
         PY_KINETICS, "kinetics", force, datasets=datasets,
@@ -1717,7 +1364,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                     f"linked Smax: {linked_smax}")
 
     if fitting_model == "two_to_one":
-        base_message += ", fit sigma: {}".format(fit_sigma)
+        base_message += f", fit sigma: {fit_sigma}"
     if fitting_model == "two_to_one_heterogeneous_ligand":
         base_message += f", Kd1 values: {Kd1_values}, Kd2 values: {Kd2_values}"
     if fitting_model == "one_to_one_if":
@@ -1759,7 +1406,7 @@ async def calc_leave_one_out_errors(
         if row.get("reason") and row["reason"] not in row["posterror"]["reasons"]:
             message += f" {row['reason']}"
     if structured:
-        return {"message": message, "datasets": _qc.json_value(rows)}
+        return {"message": message, "datasets": json_value(rows)}
     return message
 
 
@@ -1783,27 +1430,12 @@ def get_leave_one_out_results(
         raise ToolError(f"Unknown leave-one-out detail {detail!r}.")
     names = _qc.select_datasets(PY_KINETICS, datasets)
     results = []
-    for name, fit in family_view(PY_KINETICS, "kinetics", names=names, fitted_only=True).fittings.items():
-        summary = getattr(fit, "df_fit_loo", None)
-        omissions = getattr(fit, "df_fit_loo_details", None)
+    for name, evidence in _uncertainty.records(PY_KINETICS, "loo", "kinetics", names).items():
         if detail == "full":
-            submission = fit._mcp_submissions["kinetics"]
-            attempt = submission.calculations.get("loo")
-            if attempt or summary is not None or omissions is not None:
-                results.append(
-                    {
-                        "Dataset": name,
-                        "summary": summary,
-                        "omissions": omissions,
-                        "calculation": attempt,
-                        "snapshots": submission.snapshots_for("loo"),
-                    }
-                )
-        else:
-            table = summary if detail == "summary" else omissions
-            if table is not None:
-                results.extend(table.assign(Name=name).to_dict(orient="records"))
-    return _qc.json_value(results)
+            results.append({"Dataset": name, **evidence})
+        elif (table := evidence[detail]) is not None:
+            results.extend(table.assign(Name=name).to_dict(orient="records"))
+    return json_value(results)
 
 
 @mcp.tool()
@@ -1816,7 +1448,7 @@ async def calc_rss_errors(datasets: list[str] | None = None) -> list[dict[str, A
     profile replaces them and includes diagnostics for unresolved endpoints.
     """
     names = _qc.select_datasets(PY_KINETICS, datasets)
-    return _qc.json_value(_uncertainty.calculate(PY_KINETICS, names, "rss"))
+    return json_value(_uncertainty.calculate(PY_KINETICS, names, "rss"))
 
 
 @mcp.tool()
@@ -1833,22 +1465,12 @@ def get_rss_results(
     retained_snapshot_id identifies the earlier profile still in use.
     """
     names = _qc.select_datasets(PY_KINETICS, datasets)
-    return _qc.json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))
+    return json_value(_uncertainty.rss_records(PY_KINETICS, names, kind))
 
 
 @mcp.tool()
 def get_kinetics_fitting_results() -> list[dict[str, Any]]:
-    """
-    Return PyKinGenie kinetic fitting results as JSON records.
-
-    Return the latest validated kinetic results, including Kd,
-    k_off, k_on, and Smax when available.
-
-    Returns
-    -------
-    str
-        A JSON string representing the fitting results.
-    """
+    """Return the latest validated kinetic results, including Kd, k_off, k_on and Smax when available."""
     if not PY_KINETICS.fittings_names:
         raise RuntimeError(
             "No fitting datasets are available. Run initiate_fitting_datasets before retrieving kinetic results."
@@ -1860,7 +1482,7 @@ def get_kinetics_fitting_results() -> list[dict[str, Any]]:
             "No kinetic fitting results are available. Run run_kinetics_fitting before retrieving results."
         )
 
-    return json.loads(view.get_fitting_results().to_json(orient="records", double_precision=15))
+    return json_value(view.get_fitting_results())
 
 
 @mcp.tool()
@@ -1904,9 +1526,10 @@ def get_qc_results(
 
 
 @mcp.tool()
-def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
+def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = False) -> list[dict[str, Any]]:
     """
     Return the kinetic and steady-state fitted parameters as JSON records.
+
     With include_qc=True, a post-fit classification error is reported under
     QC.postfit_reasons for the affected dataset and fit family.
 
@@ -1919,6 +1542,10 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     ----------
     include_qc : bool
         Include current post-fit and post-error flags for the same dataset and fit family.
+    include_midpoints : bool
+        Include the submitted C50 and C50_surface in µM. For bivalent
+        analytes, C50_surface includes avidity and can contain one value
+        per capacity group in fit table order. Unavailable values are null.
 
     Returns
     -------
@@ -1940,12 +1567,13 @@ def get_fitting_parameters(include_qc: bool = False) -> list[dict[str, Any]]:
     )
     for dataset in PY_KINETICS.fittings_names:
         for fit_type, attribute, view in views:
-            table = getattr(view.fittings.get(dataset), attribute, None)
+            fit = view.fittings.get(dataset)
+            table = getattr(fit, attribute, None)
             if table is None:
                 continue
-            # The JSON round trip converts NaN to null and NumPy values to Python.
-            for record in json.loads(table.to_json(orient="records", double_precision=15)):
-                result = {**record, "Fit type": fit_type, "Dataset": dataset}
+            extra = json_value({"C50 [µM]": fit.C50, "C50_surface [µM]": fit.C50_surface}) if include_midpoints else {}
+            for record in json_value(table):
+                result = {**record, "Fit type": fit_type, "Dataset": dataset, **extra}
                 if include_qc:
                     kind = "kinetics" if fit_type == "Kinetics" else "steady_state"
                     result["QC"] = qc[dataset, kind]
@@ -2065,7 +1693,6 @@ def list_experiment_properties(variable: str, fittings: bool = False) -> list[An
     list
         A list of values for the specified variable from the experiments or fittings.
     """
-
     return PY_KINETICS.get_experiment_properties(variable, fittings)
 
 
@@ -2087,7 +1714,6 @@ def list_experiment_attributes(experiment_name: str) -> dict[str, Any]:
     dict
         A dictionary of experiment attributes.
     """
-
     name = resolve_experiment_name(experiment_name)
     if name is None:
         raise KeyError(f"Experiment with index {experiment_name} not found in kingenie.")
@@ -2096,4 +1722,3 @@ def list_experiment_attributes(experiment_name: str) -> dict[str, Any]:
     attributes = vars(experiment)
 
     return attributes
-

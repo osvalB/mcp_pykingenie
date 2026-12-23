@@ -105,7 +105,7 @@ async def test_stale_neighbor_warns_without_hiding_selective_refit(samples, kind
             assert not result.is_error, result.content
 
     [warning] = [str(w.message) for w in caught if "combined kinetic table" in str(w.message)]
-    assert "Previous table retained" in warning
+    assert "Previous combined kinetic table retained" in warning
     pd.testing.assert_frame_equal(analysis.fit_params_kinetics_all, previous)
     assert analysis.fittings["first"] is first and analysis.postfit_qc_results["first"] is verdict
     [current] = kg.get_qc_results(kind=kind, datasets=["second"], detail="full")
@@ -199,8 +199,9 @@ def test_unrelated_optional_columns_do_not_affect_validation(samples):
     for row in samples:
         if row["SampleID"] == "second":
             del row["Replicate"]
-    rows = kg.prepare_sample_rows(samples, datasets=["second"])
-    assert rows and all(row["SampleID"] == "second" and row["Replicate"] == 1 for row in rows)
+    original = kg.PY_KINETICS.fittings["second"]
+    kg.initiate_fitting_datasets(samples, datasets=["second"])
+    assert kg.PY_KINETICS.fittings["second"].lig_conc_lst == original.lig_conc_lst
 
 
 def test_missing_sample_id_still_reports_the_original_row(samples):

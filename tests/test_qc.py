@@ -9,8 +9,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
-from mcp_pykingenie.tools import check_kinetics_fit_rmse, get_qc_config, reset_qc_config, update_qc_config
-from mcp_pykingenie.tools._qc import json_value
+from mcp_pykingenie.tools import (
+    check_inter_step_correction,
+    check_kinetics_fit_rmse,
+    get_qc_config,
+    reset_qc_config,
+    update_qc_config,
+)
+from mcp_pykingenie.tools._results import json_value
 
 
 def test_defaults_partial_changes_windows_nulls_and_reset():
@@ -115,7 +121,8 @@ async def test_warning_belongs_only_to_longest_matching_dataset(prepared, kind):
     assert good["Dataset"] == "Sample" and good["fit_status"] == "converged"
     assert good["reasons"] == []
     assert control["Dataset"] == "Sample: control" and control["fit_status"] == "blocked"
-    assert control["reasons"] == [str(caught[0].message).removeprefix("Sample: control: ")]
+    [reason] = control["reasons"]
+    assert reason in str(caught[0].message)
     assert response["message"].count(control["reasons"][0]) == 1
     saved = kg.get_qc_results(kind=kind, stage="postfit")
     assert [row["submission"]["reasons"] for row in saved] == [[], control["reasons"]]
@@ -241,3 +248,87 @@ async def test_steady_exclusions_belong_to_saved_fit_until_new_submission(prepar
     assert blocked["fit_status"] == "blocked"
     assert not kg.get_rss_results(kind="steady_state")
     assert {p["Fit type"] for p in kg.get_fitting_parameters()} == {"Kinetics"}
+
+
+def test_invalid_review_options_preserve_configuration():
+    before = get_qc_config()
+    for tool in (get_qc_config, update_qc_config):
+        with pytest.raises(ToolError, match="Unknown QC stage"):
+            tool("missing")
+    with pytest.raises(ToolError, match="settings or enabled"):
+        update_qc_config("postfit")
+    with pytest.raises(ToolError, match="stage or fit kind"):
+        kg.get_qc_results(kind="missing")
+    with pytest.raises(ToolError, match="detail"):
+        kg.get_qc_results(detail="missing")
+    with pytest.raises(ToolError, match="steady-state fitting model"):
+        kg.get_qc_results(stage="prefit", steady_state_model="missing")
+    with pytest.raises(ToolError, match="steady-state fitting model"):
+        kg.initiate_fitting_datasets(steady_state_model="missing")
+    assert get_qc_config() == before
+
+
+def test_diagnostics_explain_how_to_prepare_data():
+    for tool in (check_inter_step_correction, check_kinetics_fit_rmse):
+        with pytest.raises(ToolError, match="initiate_fitting_datasets"):
+            tool()
+
+
+@pytest.mark.asyncio
+async def test_postfit_detail_filters_and_invalid_diagnostics_preserve_fit(prepared):
+    await kg.run_kinetics_fitting()
+    before = kg.get_fitting_parameters()
+    with pytest.raises(ToolError, match="correction_npoints"):
+        check_inter_step_correction(correction_npoints=-1)
+    with pytest.raises(ToolError, match="threshold"):
+        check_kinetics_fit_rmse(threshold_percent=-1)
+    options = {"stage": "postfit", "kind": "kinetics"}
+    [params] = kg.get_qc_results(**options, detail="parameters")
+    [curves] = kg.get_qc_results(**options, detail="curves")
+    diagnostics = {"dissociation", "nrmse", "bounds"}
+    assert diagnostics.intersection(params["postfit"]) == {"bounds"}
+    assert diagnostics.intersection(curves["postfit"]) == {"nrmse", "dissociation"}
+    assert params["postfit"]["flag"] == curves["postfit"]["flag"]
+    assert kg.get_fitting_parameters() == before
+
+
+@pytest.mark.asyncio
+async def test_skipped_fit_explains_the_block_when_postfit_checks_are_off(prepared):
+    update_qc_config("prefit", {"association_min_points": 100000})
+    update_qc_config("postfit", enabled=False)
+    with pytest.warns(UserWarning, match="skipped"):
+        response = await kg.run_kinetics_fitting(structured=True)
+    [row] = response["datasets"]
+    assert row["fit_status"] == "blocked"
+    assert row["postfit"]["flag"] == "disabled"
+    assert row["reasons"] and row["reasons"][0] in response["message"]
+
+
+@pytest.mark.asyncio
+async def test_infeasible_doses_do_not_replace_a_previous_submission(prepared):
+    await kg.run_kinetics_fitting()
+    before = kg.get_fitting_parameters()
+    with pytest.raises(ToolError, match="Kd1 < Kd2"):
+        await kg.run_kinetics_fitting(
+            fitting_model="two_to_one_heterogeneous_ligand", Kd1_values=[2.0], Kd2_values=[1.0]
+        )
+    assert before and kg.get_fitting_parameters() == before
+
+
+@pytest.mark.asyncio
+async def test_batch_refresh_warning_is_separate_from_dataset_qc(prepared, monkeypatch):
+    warning = "Previous combined kinetic table retained."
+    submit = prepared.submit_kinetics_fitting
+
+    def with_warning(**kwargs):
+        batch = submit(**kwargs)
+        batch["warnings"] = [warning]
+        return batch
+
+    monkeypatch.setattr(prepared, "submit_kinetics_fitting", with_warning)
+    response = await kg.run_kinetics_fitting(structured=True)
+    [row] = response["datasets"]
+    assert row["fit_status"] == "converged"
+    assert response["warnings"] == [warning]
+    assert warning in response["message"]
+    assert warning not in row["reasons"] and warning not in row["postfit"]["reasons"]

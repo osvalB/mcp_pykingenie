@@ -31,8 +31,10 @@ async def test_invalid_mcp_grids_preserve_both_fits_and_uncertainty(prepared, mo
     await kg.run_steady_state_fitting()
     before = saved_results()
     assert before[2] and len(before[3]) == 2
-    submit = Mock(side_effect=AssertionError("invalid grid reached the analyzer"))
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", submit)
+    submit = Mock(side_effect=AssertionError("invalid grid reached the optimizer"))
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
+    )
     async with Client(mcp) as client:
         for left, right, expected in [
             ([], None, "Kd1_values"),
@@ -45,9 +47,9 @@ async def test_invalid_mcp_grids_preserve_both_fits_and_uncertainty(prepared, mo
             ([2, 1], [1], "Kd1 < Kd2"),
             ([3], [1, 2], "Kd1 < Kd2"),
             ([0.0001], [0.0009], "wt - imd"),
-            ([10], None, "automatic Kd2"),
-            (None, [0.00001], "automatic Kd1"),
-            (None, [0.0005], "fitting bound"),
+            ([10], None, "Kd1 < Kd2"),
+            (None, [0.00001], "Kd1 < Kd2"),
+            (None, [0.0005], "Kd2 >="),
         ]:
             result = await client.call_tool(
                 "run_kinetics_fitting",
@@ -61,7 +63,11 @@ async def test_invalid_mcp_grids_preserve_both_fits_and_uncertainty(prepared, mo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [[float("nan")], [float("inf")], [False], [None], "1"])
 async def test_direct_calls_also_validate_grid_values(prepared, monkeypatch, invalid):
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", lambda **kw: pytest.fail("submission started"))
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]),
+        "fit_two_site_heterogeneous_ligand_assoc_and_disso",
+        lambda *a, **kw: pytest.fail("fit started"),
+    )
     with pytest.raises(ToolError, match="Kd2_values"):
         await kg.run_kinetics_fitting(fitting_model=MODEL, Kd2_values=invalid)
 
@@ -73,7 +79,11 @@ async def test_validate_all_datasets_before_starting_the_first_fit(prepared, mon
     prepared.add_fitting(other, "higher doses")
     await kg.run_kinetics_fitting()
     before = saved_results()
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", lambda **kw: pytest.fail("submission started"))
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]),
+        "fit_two_site_heterogeneous_ligand_assoc_and_disso",
+        lambda *a, **kw: pytest.fail("fit started"),
+    )
     with pytest.raises(ToolError, match="higher doses"):
         await kg.run_kinetics_fitting(fitting_model=MODEL, Kd1_values=[0.0002], Kd2_values=[0.001])
     assert saved_results() == before
@@ -97,7 +107,9 @@ async def test_dose_bound_only_applies_to_datasets_that_will_be_fitted(prepared)
 )
 async def test_mcp_accepts_any_feasible_pair_or_automatic_grid(prepared, monkeypatch, left, right):
     submit = Mock()
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", submit)
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
+    )
     async with Client(mcp) as client:
         result = await client.call_tool(
             "run_kinetics_fitting", {"fitting_model": MODEL, "Kd1_values": left, "Kd2_values": right}
@@ -117,10 +129,12 @@ async def test_automatic_grid_uses_each_dataset_and_rejects_whole_batch_before_s
     await kg.calc_rss_errors()
     before = saved_results()
     submit = Mock()
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", submit)
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
+    )
     # 0.001 µM is feasible for the first sample, below the bound for the second.
     options = {"fitting_model": MODEL, "Kd2_values": [0.001]}
-    with pytest.raises(ToolError, match="higher doses.*fitting bound"):
+    with pytest.raises(ToolError, match="higher doses.*Kd2 >="):
         await kg.run_kinetics_fitting(**options)
     submit.assert_not_called()
     assert saved_results() == before
@@ -144,7 +158,9 @@ async def test_automatic_kd2_boundary_matches_pykingenie_initializer(prepared, m
         reference.fit_two_site_heterogeneous_ligand_assoc_and_disso(shared_smax=linked, Kd1_values=[0.001])
     maximum = 100 * estimates[0]
     submit = Mock()
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", submit)
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
+    )
     options = {"fitting_model": MODEL, "linked_smax": linked}
     with pytest.raises(ToolError, match="wt - imd.*Kd1 < Kd2"):
         await kg.run_kinetics_fitting(**options, Kd1_values=[maximum])
@@ -169,7 +185,11 @@ async def test_automatic_grid_seed_failure_only_touches_copy(prepared, monkeypat
         raise RuntimeError("preliminary solver stopped")
 
     monkeypatch.setattr(type(fit), "fit_one_site_assoc_and_disso", fail)
-    monkeypatch.setattr(prepared, "submit_kinetics_fitting", lambda **kw: pytest.fail("submission started"))
+    monkeypatch.setattr(
+        type(prepared.fittings["wt - imd"]),
+        "fit_two_site_heterogeneous_ligand_assoc_and_disso",
+        lambda *a, **kw: pytest.fail("fit started"),
+    )
     with pytest.raises(ToolError, match="wt - imd.*preliminary solver stopped"):
         await kg.run_kinetics_fitting(fitting_model=MODEL, Kd1_values=[0.001])
     assert (fit.assoc_lst[0] == original).all()
@@ -182,7 +202,7 @@ async def test_automatic_grid_skips_blocked_datasets_unless_forced(prepared):
     with pytest.warns(UserWarning, match="skipped"):
         result = await kg.run_kinetics_fitting(fitting_model=MODEL, Kd1_values=[10], structured=True)
     assert result["datasets"][0]["fit_status"] == "blocked"
-    with pytest.raises(ToolError, match="wt - imd.*automatic Kd2"):
+    with pytest.raises(ToolError, match="wt - imd.*Kd1 < Kd2"):
         await kg.run_kinetics_fitting(fitting_model=MODEL, Kd1_values=[10], force=True)
 
 

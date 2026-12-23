@@ -9,7 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
 from mcp_pykingenie.tools import update_qc_config
-from mcp_pykingenie.tools._qc import json_value
+from mcp_pykingenie.tools._results import json_value
 
 
 def uncertainty(kind="kinetics", detail="summary"):
@@ -229,16 +229,21 @@ async def test_failed_profile_is_isolated_and_preserves_original_fit(prepared, m
 
 
 @pytest.mark.asyncio
-async def test_missing_endpoints_secondary_roles_and_bound_retries(prepared):
-    await kg.run_steady_state_fitting("two_to_one", fit_sigma=True)
+async def test_missing_endpoints_secondary_roles_and_bound_retries(prepared, monkeypatch):
     fit = next(iter(prepared.fittings.values()))
-    # Keep the model's real roles and make endpoint conditions deterministic across solvers.
-    data = fit.df_fit_ci95_details
-    data.loc[0, ["95% CI lower", "95% CI upper"]] = [fit.params[0] * 0.9, fit.params[0] * 1.1]
-    data.loc[0, ["Lower status", "Upper status"]] = "resolved"
-    data.loc[1, ["Lower status", "Lower reason"]] = ["target_not_reached", "No RSS crossing"]
-    data.loc[1, "95% CI lower"] = np.nan
-    fit.save_fit_result()
+    calculate = fit.fit_steady_state_two_site
+
+    def simulate(**kwargs):
+        calculate(**kwargs)
+        # Keep the model's real roles and make endpoint conditions deterministic across solvers.
+        data = fit.df_fit_ci95_details
+        data.loc[0, ["95% CI lower", "95% CI upper"]] = [fit.params[0] * 0.9, fit.params[0] * 1.1]
+        data.loc[0, ["Lower status", "Upper status"]] = "resolved"
+        data.loc[1, ["Lower status", "Lower reason"]] = ["target_not_reached", "No RSS crossing"]
+        data.loc[1, "95% CI lower"] = np.nan
+
+    monkeypatch.setattr(fit, "fit_steady_state_two_site", simulate)
+    await kg.run_steady_state_fitting("two_to_one", fit_sigma=True)
     report = uncertainty("steady_state", "full")
     assert report["flag"] == "warn"
     sigma = report["diagnostics"]["rss_precision"]["parameters"][1]
@@ -250,14 +255,19 @@ async def test_missing_endpoints_secondary_roles_and_bound_retries(prepared):
 
 
 @pytest.mark.asyncio
-async def test_failed_omission_keeps_trace_and_reason(prepared):
+async def test_failed_omission_keeps_trace_and_reason(prepared, monkeypatch):
     await kg.run_kinetics_fitting()
-    await kg.calc_leave_one_out_errors()
     fit = next(iter(prepared.fittings.values()))
-    table = fit.df_fit_loo_details
-    table.loc[0, ["Status", "Reason"]] = ["failed", "No convergence"]
-    table.loc[0, ["Kd [µM]", "k_off [1/s]"]] = np.nan
-    fit.save_fit_result()
+    calculate = fit.calc_leave_one_out_errors
+
+    def simulate(**kwargs):
+        calculate(**kwargs)
+        table = fit.df_fit_loo_details
+        table.loc[0, ["Status", "Reason"]] = ["failed", "No convergence"]
+        table.loc[0, ["Kd [µM]", "k_off [1/s]"]] = np.nan
+
+    monkeypatch.setattr(fit, "calc_leave_one_out_errors", simulate)
+    await kg.calc_leave_one_out_errors()
     [data] = kg.get_leave_one_out_results(detail="full")
     first = data["omissions"][0]
     assert first["Status"] == "failed" and first["Trace"] == 1 and first["Reason"] == "No convergence"
@@ -265,3 +275,10 @@ async def test_failed_omission_keeps_trace_and_reason(prepared):
     await kg.run_kinetics_fitting()
     assert not kg.get_leave_one_out_results(detail="full")
     assert uncertainty()["flag"] == "not_evaluated"
+
+
+def test_invalid_evidence_requests_are_explicit():
+    with pytest.raises(ToolError, match="detail"):
+        kg.get_leave_one_out_results(detail="unknown")
+    with pytest.raises(ToolError, match="fit kind"):
+        kg.get_rss_results(kind="unknown")

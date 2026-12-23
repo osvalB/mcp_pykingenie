@@ -1,7 +1,7 @@
 Surface quality control
 =======================
 
-PyKinGenie 1.1.0 checks whether each dataset can support a fit, whether the
+PyKinGenie 1.2.0 checks whether each dataset can support a fit, whether the
 model describes the observations and how well the data constrain its
 parameters. MCP reports those decisions separately. All three stages start
 enabled.
@@ -139,7 +139,7 @@ Omitted settings stay unchanged. An invalid update leaves the stage
 unchanged. A window such as ``below_baseline_window`` takes two fractions
 of phase duration. For ``posterror``, use ``null`` for ``rss_width_warn``
 or ``rss_width_fail`` to restore the corresponding model-specific limit.
-With PyKinGenie 1.1.0, plain 1:1 fits warn at a 5-fold interval width and
+With PyKinGenie 1.2.0, plain 1:1 fits warn at a 5-fold interval width and
 fail at 20-fold. Other models use 2.5-fold and 12.5-fold.
 
 To disable one stage, pass its name and ``enabled=false`` without settings.

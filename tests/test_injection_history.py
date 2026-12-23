@@ -105,8 +105,13 @@ def test_filtered_preparation_ignores_unlabelled_rows_from_unrelated_cycles(inje
     for row in injections:
         row["Cycle_ID"] = 0
     unrelated = dict(injections[0], Cycle_ID=1, Select=selected, SampleID="")
-    rows = kg.prepare_sample_rows([unrelated, *injections], datasets=["AE.A244"])
-    assert rows == kg.prepare_sample_rows(injections) and unrelated["Select"] is selected
+    kg.initiate_fitting_datasets(injections)
+    expected = kg.PY_KINETICS.fittings["AE.A244"]
+    kg.initiate_fitting_datasets([unrelated, *injections], datasets=["AE.A244"])
+    actual = kg.PY_KINETICS.fittings["AE.A244"]
+    assert actual.initial_state_traces == expected.initial_state_traces
+    assert actual.lig_conc_lst == expected.lig_conc_lst
+    assert unrelated["Select"] is selected
 
 
 @pytest.mark.asyncio
@@ -129,7 +134,9 @@ async def test_selective_preparation_rejects_unidentified_selected_dose_before_r
     del rows[1]["SampleID"]
     async with Client(mcp) as client:
         for table in (rows, json.dumps(rows)):
-            result = await client.call_tool("initiate_fitting_datasets", {"sample_info": table, "datasets": ["AE.A244"]})
+            result = await client.call_tool(
+                "initiate_fitting_datasets", {"sample_info": table, "datasets": ["AE.A244"]}
+            )
             assert result.is_error
             message = result.content[0].text
             assert "Sample row 2" in message and "SampleID" in message and "AE.A244" in message
@@ -467,14 +474,15 @@ def test_conflict_uses_resolved_step_for_excluded_injections_and_references(inje
         kg.initiate_fitting_datasets([excluded, *injections])
 
 
-def test_unrelated_excluded_copy_does_not_conflict_with_selected_cycle(injections):
+def test_cycle_rename_cannot_hide_conflicting_selections(injections):
     for row in injections:
         row["Cycle_ID"] = 0
-    unrelated = dict(injections[0], Select=False, Cycle_ID=1)
-    kg.initiate_fitting_datasets([unrelated, *injections])
+    duplicate = dict(injections[0], Select=False, Cycle_ID=1)
+    kg.initiate_fitting_datasets(injections)
     fit = kg.PY_KINETICS.fittings["AE.A244"]
-    assert len(fit.assoc_lst) == len(injections)
-    assert fit.initial_state_traces == ()
+    with pytest.raises(ToolError, match="Sample rows 1 and 2.*conflicting selections"):
+        kg.initiate_fitting_datasets([duplicate, *injections])
+    assert kg.PY_KINETICS.fittings["AE.A244"] is fit
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -567,8 +575,9 @@ def test_explicit_cycle_does_not_require_ids_in_another_inferred_series(injectio
         row["Cycle_ID"] = 0
     injections[1]["Select"] = False  # Its dissociation was replaced by the separating baseline.
     injections[2]["Select"] = False
-    rows = kg.prepare_sample_rows(injections)
-    assert len(rows) == len(injections) and not rows[2]["Select"]
+    kg.initiate_fitting_datasets(injections)
+    fit = kg.PY_KINETICS.fittings["AE.A244"]
+    assert len(fit.assoc_lst) == sum(row["Select"] for row in injections)
 
 
 @pytest.mark.asyncio

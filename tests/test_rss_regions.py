@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 from mcp import Client
 from pykingenie import KineticsFitter
@@ -71,14 +72,21 @@ async def test_mcp_reports_each_region_even_when_width_controls_the_verdict(comp
 
 
 @pytest.mark.asyncio
-async def test_region_error_survives_a_stricter_verdict_without_claiming_continuous_support(competing_minima):
+async def test_region_error_survives_a_stricter_verdict_without_claiming_continuous_support(
+    competing_minima, monkeypatch
+):
+    error = "A response amplitude reached a bound at an inner crossing."
+    calculate = competing_minima.fit_steady_state_two_site
+
+    def unresolved(**kwargs):
+        calculate(**kwargs)
+        table = competing_minima.df_fit_ci95_details
+        table["95% CI regions"] = [()]
+        table["Region error"] = error
+
+    monkeypatch.setattr(competing_minima, "fit_steady_state_two_site", unresolved)
     await kg.run_steady_state_fitting("two_to_one")
     [original] = kg.get_rss_results("steady_state")
-    table = competing_minima.df_fit_ci95_details
-    table["95% CI regions"] = [()]
-    error = "A response amplitude reached a bound at an inner crossing."
-    table["Region error"] = error
-    competing_minima.save_fit_result()
     update_qc_config("posterror", {"rss_width_warn": 1.1, "rss_width_fail": 1.5})
     [current] = kg.get_qc_results(kind="steady_state", stage="posterror")
     qc = current["posterror"]
@@ -101,14 +109,28 @@ async def test_connected_profile_needs_no_region_note(prepared):
 
 
 @pytest.mark.asyncio
-async def test_narrow_gap_remains_visible_with_qc_disabled(competing_minima):
+async def test_narrow_gap_remains_visible_with_qc_disabled(competing_minima, monkeypatch):
+    calculate = competing_minima.fit_steady_state_two_site
+
+    def narrow_gap(**kwargs):
+        calculate(**kwargs)
+        table = competing_minima.df_fit_ci95_details
+        table["95% CI regions"] = [((9.923, 10.00000001), (10.00000002, 18.287))]
+
+    monkeypatch.setattr(competing_minima, "fit_steady_state_two_site", narrow_gap)
     await kg.run_steady_state_fitting("two_to_one")
-    table = competing_minima.df_fit_ci95_details
-    table["95% CI regions"] = [((9.923, 10.00000001), (10.00000002, 18.287))]
-    competing_minima.save_fit_result()
     update_qc_config("posterror", enabled=False)
     [current] = kg.get_qc_results(kind="steady_state", stage="posterror")
     qc = current["posterror"]
     assert qc["flag"] == "disabled" and qc["reasons"] == []
     [note] = qc["rss_region_notes"]
     assert "10.00000001] or [10.00000002" in note
+
+
+def test_malformed_bounds_do_not_suggest_supported_ranges():
+    from mcp_pykingenie.tools._uncertainty import region_notes
+
+    table = pd.DataFrame([{"Parameter": "Kd", "95% CI regions": [(1, 2), (4, 3)]}])
+    [note] = region_notes(table)["rss_region_notes"]
+    assert "Kd" in note and "unresolved" in note
+    assert "[" not in note

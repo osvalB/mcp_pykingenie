@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _exports as exports
@@ -62,6 +63,8 @@ def test_exact_numeric_names_take_precedence_over_positions(experiments):
     assert kg.resolve_experiment_name("0") == "0"
     assert kg.resolve_experiment_name("1") == "first"
     assert kg.resolve_experiment_name("2") == "second"
+    assert kg.resolve_experiment_name(True) is None
+    assert kg.resolve_experiment_name(1.5) is None
     assert "Reference sensor '0' subtracted" in kg.subtract_reference("0", ["A1"], reference_sensor="0")
 
 
@@ -214,3 +217,12 @@ def test_reselection_replaces_dependencies_and_ignores_unused_sensors(experiment
     assert kg.PY_KINETICS.fittings_names == ["first", "second"]
     kg.delete_sensors("first", ["B1 - H1"])
     assert kg.PY_KINETICS.fittings_names == ["second"]
+
+
+def test_default_average_rejects_mixed_doses_without_invalidating_fits(experiments):
+    kg.initiate_fitting_datasets(experiments)
+    first = kg.PY_KINETICS.fittings["first"]
+    with pytest.raises(ToolError, match="Different concentrations"):
+        kg.average_sensors("first")
+    assert "average" not in kg.PY_KINETICS.experiments["first"].sensor_names
+    assert kg.PY_KINETICS.fittings["first"] is first
