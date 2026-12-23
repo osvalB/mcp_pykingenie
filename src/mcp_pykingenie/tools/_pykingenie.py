@@ -2,15 +2,16 @@ import json
 import os
 import warnings
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import pykingenie
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, StrictBool
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
 
+from . import _qc
 from ._results import family_view, json_value, parameter_records
 
 STEADY_STATE_FITTING_MODELS = {"one_to_one", "two_to_one", "two_to_one_heterogeneous_ligand"}
@@ -1051,10 +1052,16 @@ def obtain_sample_info_table() -> list[dict[str, Any]]:
 
 @mcp.tool()
 def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = None,
-                              trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] | None = None) -> str:
+                              trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] | None = None,
+                              steady_state_model: str = "one_to_one",
+                              fit_sigma: bool = False,
+                              structured: bool = False) -> str | dict[str, Any]:
     """
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
+    Set structured=True for pre-fit eligibility under steady_state_model and fit_sigma.
+    If the preview raises an exception, all existing fits and results are preserved.
+    A blocked or disabled verdict still completes preparation.
     A template for the JSON representation can be generated using the
     ``obtain_sample_info_table`` tool. The user can edit the JSON string to select
     only the data they want to fit, change analyte concentrations, change sample
@@ -1106,6 +1113,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     str
         A message listing the names of the generated fitting datasets.
     """
+    if steady_state_model not in STEADY_STATE_FITTING_MODELS:
+        raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
     if sample_info is None:
         sample_info = obtain_sample_info_table() if PY_KINETICS.experiment_names else []
     if isinstance(sample_info, str):
@@ -1120,7 +1129,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         prepared = PY_KINETICS.prepare_surface_fittings(
             sample_info,
             require_both_phases=True,
-            preview=False,
+            preview=structured,
+            steady_state_model=steady_state_model,
+            fit_sigma=fit_sigma,
             **timing,
         )
     except (ValueError, TypeError, OverflowError) as exc:
@@ -1136,18 +1147,31 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
             f"Converted {conversion['unit']} to μM (×{factor}) for {conversion['sample']} "
             f"in {count} row{'s' if count != 1 else ''}.\n"
         )
-    return message
+    if not structured:
+        return message
+    rows = [
+        {
+            "Dataset": name,
+            "prefit": _qc.eligibility(prepared["prefit"].get(name, {}), steady_state_model, fit_sigma),
+        }
+        for name in prepared["generated"]
+    ]
+    result = {"message": message, "datasets": rows}
+    return result
 
 
 @mcp.tool()
 async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
-                                   fit_sigma: bool = False) -> str:
+                                   fit_sigma: bool = False,
+                                   force: StrictBool = False,
+                                   structured: bool = False) -> str | dict[str, Any]:
     """
     Run PyKinGenie steady-state fitting for generated fitting datasets.
 
     This calls ``PY_KINETICS.submit_steady_state_fitting`` to fit
     concentration-response data independently from kinetic trace fitting.
     Existing kinetic fitting results are kept.
+    Each dataset's message includes fit status, post-fit QC and any QC reasons.
 
     Parameters
     ----------
@@ -1161,7 +1185,8 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     Returns
     -------
     str
-        A confirmation message with the steady-state fitting settings used.
+        Set structured=True for per-dataset outcomes, exclusions and QC.
+        Only set force=True on explicit request to bypass pre-fit QC.
     """
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
         valid_models = ", ".join(sorted(STEADY_STATE_FITTING_MODELS))
@@ -1170,7 +1195,8 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
             f"Valid models: {valid_models}."
         )
 
-    PY_KINETICS.submit_steady_state_fitting(
+    outcomes, table_warning = _qc.submit(
+        PY_KINETICS, "steady_state", force,
         fitting_model=steady_state_model,
         fit_sigma=fit_sigma,
     )
@@ -1178,7 +1204,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     message = f"Steady-state fitting submitted with model: {steady_state_model}"
     if steady_state_model == "two_to_one":
         message += f", fit sigma: {fit_sigma}"
-    return message + "."
+    return _qc.response(message + ".", outcomes, structured, table_warning=table_warning)
 
 
 @mcp.tool()
@@ -1189,7 +1215,9 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                                Kd1_values : list = None,
                                Kd2_values : list = None,
                                fit_signal_ratio: bool = False,
-                               compute_k_obs: bool = True) -> str:
+                               compute_k_obs: bool = True,
+                               force: StrictBool = False,
+                               structured: bool = False) -> str | dict[str, Any]:
     """
     Run PyKinGenie kinetic fitting for generated fitting datasets.
 
@@ -1200,7 +1228,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     when you want a standalone steady-state fit. Existing steady-state fitting
     results are kept.
 
-    Inmediatly after the fitting, ask the user if they want to calculate erros by applying the leave-one-out method
+    Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Review post-fit QC before choosing uncertainty calculations.
 
     Parameters
     ----------
@@ -1233,11 +1262,14 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     compute_k_obs : bool
         ``'one_to_one'`` only: also fit single exponentials to each association
         to report observed rates (k_obs). False makes the fit faster.
+        A failure of this calculation is reported separately for the affected
+        dataset and leaves the fit status and post-fit QC verdict unchanged.
 
     Returns
     -------
     str
-        A confirmation message with the kinetic fitting settings used.
+        Set structured=True for per-dataset outcomes and QC. Only set
+        force=True on explicit request to bypass pre-fit QC.
     """
     valid_regions = KINETIC_FITTING_MODEL_REGIONS.get(fitting_model)
     if valid_regions is None:
@@ -1254,7 +1286,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
             f"'{fitting_region}'. Valid regions: {valid_regions_message}."
         )
 
-    PY_KINETICS.submit_kinetics_fitting(
+    outcomes, table_warning = _qc.submit(
+        PY_KINETICS, "kinetics", force,
         fitting_model=fitting_model,
         fitting_region=fitting_region,
         shared_smax=linked_smax,
@@ -1278,7 +1311,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     if fitting_model == "one_to_one_if":
         base_message += f", fit signal ratio: {fit_signal_ratio}"
 
-    return base_message.strip() + "."
+    return _qc.response(base_message.strip() + ".", outcomes, structured, table_warning=table_warning)
 
 @mcp.tool()
 async def calc_leave_one_out_errors() -> str:
@@ -1339,9 +1372,46 @@ def get_kinetics_fitting_results(include_midpoints: bool = True) -> list[dict[st
 
 
 @mcp.tool()
-def get_fitting_parameters(include_midpoints: bool = True) -> list[dict[str, Any]]:
+def get_qc_results(
+    stage: Literal["all", "prefit", "postfit"] = "all",
+    datasets: list[str] | None = None,
+    detail: Literal["summary", "parameters", "curves", "full"] = "summary",
+    kind: Literal["all", "kinetics", "steady_state"] = "all",
+    steady_state_model: str = "one_to_one",
+    fit_sigma: bool = False,
+) -> list[dict[str, Any]]:
+    """Review eligibility and current QC by dataset and family without refitting.
+
+    If pre-fit QC fails, that dataset reports "not_evaluated" for both
+    fit types with the reason for each in prefit.reasons.
+    If post-fit classification fails, only that dataset and fit family receive
+    postfit.flag="not_evaluated" with the error in postfit.reasons.
+    submission.postfit preserves the fitting tool's verdict. The original
+    PyKinGenie flag and reasons are in submission.native_postfit, including
+    warnings about unavailable QC. This field is null if no verdict was recorded.
+    A failed optional diagnostic reports its own flag and reasons.
+    The submission records selected_curves and fitted_curves counts, one-based
+    excluded_curves and the reason for each omission in exclusion_details.
+    Read submission.settings for the original fit options. With detail="full"
+    and stage="all" or "postfit", submission.qc_config contains each stage's
+    enabled state and thresholds when the fit was submitted.
+    Pre-fit previews use steady_state_model and fit_sigma. Compare current
+    postfit to submission.postfit. Request parameters for bounds, curves
+    for nRMSE and dissociation, or full for all evidence and original eligibility.
+    """
+    if stage in ("all", "prefit") and steady_state_model not in STEADY_STATE_FITTING_MODELS:
+        raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
+    return _qc.reports(PY_KINETICS, stage=stage, datasets=datasets, detail=detail,
+                       kind=kind, steady_state_model=steady_state_model, fit_sigma=fit_sigma)
+
+
+@mcp.tool()
+def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = True) -> list[dict[str, Any]]:
     """
     Return the kinetic and steady-state fitted parameters as JSON records.
+
+    With include_qc=True, a post-fit classification error is reported under
+    QC.postfit_reasons for the affected dataset and fit family.
 
     Each record is one row of a dataset's ``fit_params_kinetics`` or
     ``fit_params_ss`` table, labeled with ``Fit type`` (``'Kinetics'`` or
@@ -1350,6 +1420,8 @@ def get_fitting_parameters(include_midpoints: bool = True) -> list[dict[str, Any
 
     Parameters
     ----------
+    include_qc : bool
+        Include current post-fit flags for the same dataset and fit family.
     include_midpoints : bool
         Include C50 (derived) [µM] and C50_surface (derived) [µM] by default.
         C50 describes half occupancy without surface avidity. For bivalent
@@ -1362,6 +1434,14 @@ def get_fitting_parameters(include_midpoints: bool = True) -> list[dict[str, Any
         Fitted parameter records, or an empty list before any fit.
     """
     rows = []
+    qc = {}
+    if include_qc:
+        for row in _qc.reports(PY_KINETICS, stage="postfit"):
+            postfit = row["postfit"]
+            flags = {"postfit": postfit["flag"]}
+            if postfit["flag"] == "not_evaluated" and postfit["reasons"]:
+                flags["postfit_reasons"] = postfit["reasons"]
+            qc[row["Dataset"], row["kind"]] = flags
     views = (
         ("Kinetics", "fit_params_kinetics", family_view(PY_KINETICS, "kinetics", fitted_only=True)),
         ("Steady-state", "fit_params_ss", family_view(PY_KINETICS, "steady_state", fitted_only=True)),
@@ -1373,7 +1453,11 @@ def get_fitting_parameters(include_midpoints: bool = True) -> list[dict[str, Any
             if table is None:
                 continue
             for record in parameter_records(table, fit, include_midpoints=include_midpoints):
-                rows.append({**record, "Fit type": fit_type, "Dataset": dataset})
+                result = {**record, "Fit type": fit_type, "Dataset": dataset}
+                if include_qc:
+                    kind = "kinetics" if fit_type == "Kinetics" else "steady_state"
+                    result["QC"] = qc[dataset, kind]
+                rows.append(result)
     return rows
 
 

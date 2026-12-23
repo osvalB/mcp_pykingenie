@@ -12,19 +12,6 @@ from mcp_pykingenie.tools import _pykingenie as kg
 from mcp_pykingenie.tools._results import json_value
 
 
-@pytest.fixture
-def prepared():
-    kg.load_octet_example()
-    kg.align_association()
-    kg.align_dissociation()
-    kg.subtract_reference(reference_sensor="H1")
-    rows = kg.obtain_sample_info_table()[:8]
-    for row in rows:
-        row["Select"] = True
-    kg.initiate_fitting_datasets(rows)
-    return kg.PY_KINETICS
-
-
 @pytest.mark.asyncio
 async def test_direct_kinetics_and_saved_uncertainty(prepared, monkeypatch):
     with monkeypatch.context() as patch:

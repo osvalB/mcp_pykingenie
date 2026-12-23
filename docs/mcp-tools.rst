@@ -260,6 +260,81 @@ and bounds fields are cleared by passing an empty list.
 Fitting
 -------
 
+Both fitting tools report the fit status and post-fit QC verdict for each
+dataset, including ``pass``. A fit can converge with a ``warn`` or ``fail``
+verdict. The message includes the reasons, and the parameters remain
+available. The verdict is ``disabled`` if post-fit QC is off and
+``not_evaluated`` if it is on but no verdict is available. Generate datasets
+with ``initiate_fitting_datasets`` before calling either tool.
+
+Both fitting tools require a boolean for ``force``. Omit it or pass
+``false`` to respect pre-fit QC. Pass ``true`` only when explicitly asked
+to bypass pre-fit QC. Strings and numbers are rejected before submission.
+
+For a 1:1 kinetic fit, PyKinGenie can also estimate observed association
+rates (``k_obs``). If this calculation raises a warning, the message shows it
+separately for the affected dataset. The fit status and post-fit QC verdict
+stay unchanged. The structured response and saved submission keep these
+warnings in the dataset's ``warnings`` list.
+
+Set ``structured=true`` on either fitting tool to see how many curves were
+selected (``selected_curves``) and how many contributed measurements
+(``fitted_curves``). Each completed fit lists omitted trace numbers in
+``excluded_curves`` (starting at 1) and gives the reasons in ``exclusion_details``.
+The message describes each steady-state exclusion once. The original
+PyKinGenie warning remains available in the dataset's ``warnings`` list.
+Blocked or failed attempts have a null fitted count. Read the same record
+later under ``submission`` in ``get_qc_results``.
+
+With ``initiate_fitting_datasets(structured=True)``, the server prepares the
+selection and checks eligibility before replacing existing fits. If a
+pre-fit check raises an exception, the error names the dataset and gives
+the reason. All previous fits, QC records and uncertainty results remain
+available. A ``blocked`` or ``disabled`` verdict still completes preparation.
+
+Later, ``get_qc_results`` checks each dataset independently. If a pre-fit
+check raises an exception, only that dataset reports ``not_evaluated``
+for both ``prefit.kinetics`` and ``prefit.steady_state``. The explanation
+appears under each fit type in ``prefit.reasons``. Other checks and saved
+submission records remain available.
+
+The pre-fit preview lists proposed steady-state exclusions. A forced fit
+can override that recommendation. PyKinGenie's post-fit verdict is reported
+separately and can be ``pass`` even when a trace was omitted.
+
+If a classifier raises an exception or lacks fit bounds, the fitting tool
+and ``get_qc_results`` report ``postfit.flag = "not_evaluated"`` with the
+reason in ``postfit.reasons``. The fit parameters and other datasets remain
+available. A genuine warning about fit quality still appears as ``warn``.
+
+In ``get_qc_results``, ``submission.postfit`` preserves what the fitting
+tool reported. ``submission.native_postfit`` preserves PyKinGenie's original
+flag and reasons, including the ``warn`` it issues when unable to evaluate
+QC. This field is null when PyKinGenie recorded no verdict. Later checks
+can change ``postfit`` while both saved values stay unchanged.
+With ``include_qc=true``,
+``get_fitting_parameters`` includes the same reason in ``QC.postfit_reasons``.
+If only a detailed diagnostic fails, check its own ``flag`` and ``reasons``,
+for example ``postfit.bounds.reasons``. The overall verdict still applies.
+
+The structured response includes the applicable fit options in ``settings``.
+For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
+``compute_k_obs`` and ``trim_time`` in seconds. A dissociation-only fit
+records the region and trim time. The latest submission for each dataset
+and fit family retains these values, even for a blocked or failed attempt.
+
+Call ``get_qc_results(detail="full")`` to inspect ``submission.settings`` and
+``submission.qc_config``. The latter captures the enabled state and settings
+of all three QC stages at submission time, including model-specific RSS
+limits. Disabled stages have null settings. Later changes to thresholds
+leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
+see how the verdict changed. Regenerating datasets clears the saved records.
+
+While a QC stage is disabled, ``update_qc_config`` rejects threshold
+changes unless the same request includes ``enabled=true``. Re-enabling
+starts from the PyKinGenie defaults and applies the supplied settings.
+Updates to active stages can still omit ``enabled``.
+
 .. list-table::
    :header-rows: 1
 

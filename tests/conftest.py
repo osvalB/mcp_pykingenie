@@ -35,3 +35,17 @@ def reset_kinetics_analyzer(tmp_path):
     plotting_xy_tools.reset_xy_configs()
 
     yield
+
+
+@pytest.fixture
+def prepared():
+    kg = pykingenie_tools
+    kg.load_octet_example()
+    kg.align_association()
+    kg.align_dissociation()
+    kg.subtract_reference(reference_sensor="H1")
+    rows = kg.obtain_sample_info_table()[:8]
+    for row in rows:
+        row["Select"] = True
+    kg.initiate_fitting_datasets(rows)
+    return kg.PY_KINETICS
