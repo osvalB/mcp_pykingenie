@@ -416,11 +416,6 @@ see how the verdict changed. Regenerating datasets clears the saved records.
      - Retrieve fitting results, including ``Kd``, ``k_off``, ``Smax``, and derived ``k_on``.
    * - ``get_fitting_parameters``
      - Retrieve kinetic and steady-state fitted parameters, labeled by fit type and dataset. Returns an empty list before fitting.
-       Set ``include_midpoints=true`` to read saved ``C50 [µM]`` and
-       ``C50_surface [µM]`` values. For bivalent fits the first describes
-       first-arm binding and the second includes surface avidity. Multiple
-       surface midpoints follow the capacity order in the fit table.
-       Unavailable midpoints are null.
    * - ``get_correlation_matrices``
      - Retrieve the correlation matrix of the fitted parameters for each fitting dataset, for the latest ``kinetics`` (default) or ``steady_state`` fit. Correlations near ±1 mean two parameters trade off and cannot be determined separately.
    * - ``create_export_df``
@@ -431,6 +426,17 @@ see how the verdict changed. Regenerating datasets clears the saved records.
      - Return ``datasets``, ``kinetic-curves``, or ``steady-state-curves`` as records, without running a fit.
    * - ``export_kingenie_surface_csv``
      - Save measured or fitted sensorgrams as CSV files for reimport with PyKinGenie.
+
+Derived midpoints
+-----------------
+
+``get_fitting_parameters`` and ``get_kinetics_fitting_results`` include two
+derived columns by default. ``C50 (derived) [µM]`` gives the concentration
+at half site occupancy without surface avidity. For bivalent analytes,
+``C50_surface (derived) [µM]`` includes avidity at the fitted ``Rmax`` on
+that row. A shared capacity has one midpoint. Separate capacities each have
+their own. Other models return null for the surface midpoint. Dissociation-only
+fits return null for both. Pass ``include_midpoints=false`` to omit the columns.
 
 Reloading exported sensorgrams
 ------------------------------

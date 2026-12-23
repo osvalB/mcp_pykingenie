@@ -12,7 +12,7 @@ from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
 
 from . import _qc, _uncertainty
-from ._results import family_view, json_value
+from ._results import family_view, json_value, parameter_records
 
 STEADY_STATE_FITTING_MODELS = {"one_to_one", "two_to_one", "two_to_one_heterogeneous_ligand"}
 
@@ -1407,8 +1407,13 @@ def get_rss_results(
 
 
 @mcp.tool()
-def get_kinetics_fitting_results() -> list[dict[str, Any]]:
-    """Return the latest validated kinetic results, including Kd, k_off, k_on and Smax when available."""
+def get_kinetics_fitting_results(include_midpoints: bool = True) -> list[dict[str, Any]]:
+    """Return the latest validated kinetic parameters for each dataset.
+
+    By default, each row includes the derived C50 in µM and, for bivalent
+    analytes, the C50_surface for that row's Rmax. Unavailable values are
+    null. Set include_midpoints=False to omit both columns.
+    """
     if not PY_KINETICS.fittings_names:
         raise RuntimeError(
             "No fitting datasets are available. Run initiate_fitting_datasets before retrieving kinetic results."
@@ -1420,7 +1425,10 @@ def get_kinetics_fitting_results() -> list[dict[str, Any]]:
             "No kinetic fitting results are available. Run run_kinetics_fitting before retrieving results."
         )
 
-    return json_value(view.get_fitting_results())
+    rows = []
+    for name, table in view.get_fitting_results().groupby("Name", sort=False):
+        rows.extend(parameter_records(table, view.fittings[name], include_midpoints=include_midpoints))
+    return rows
 
 
 @mcp.tool()
@@ -1462,7 +1470,7 @@ def get_qc_results(
 
 
 @mcp.tool()
-def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = False) -> list[dict[str, Any]]:
+def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = True) -> list[dict[str, Any]]:
     """
     Return the kinetic and steady-state fitted parameters as JSON records.
 
@@ -1479,9 +1487,10 @@ def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = F
     include_qc : bool
         Include current post-fit and post-error flags for the same dataset and fit family.
     include_midpoints : bool
-        Include the submitted C50 and C50_surface in µM. For bivalent
-        analytes, C50_surface includes avidity and can contain one value
-        per capacity group in fit table order. Unavailable values are null.
+        Include C50 (derived) [µM] and C50_surface (derived) [µM] by default.
+        C50 describes half occupancy without surface avidity. For bivalent
+        analytes, each Rmax row has its own C50_surface including avidity.
+        Unavailable values are null. Set False to omit both columns.
 
     Returns
     -------
@@ -1507,9 +1516,8 @@ def get_fitting_parameters(include_qc: bool = False, include_midpoints: bool = F
             table = getattr(fit, attribute, None)
             if table is None:
                 continue
-            extra = json_value({"C50 [µM]": fit.C50, "C50_surface [µM]": fit.C50_surface}) if include_midpoints else {}
-            for record in json_value(table):
-                result = {**record, "Fit type": fit_type, "Dataset": dataset, **extra}
+            for record in parameter_records(table, fit, include_midpoints=include_midpoints):
+                result = {**record, "Fit type": fit_type, "Dataset": dataset}
                 if include_qc:
                     kind = "kinetics" if fit_type == "Kinetics" else "steady_state"
                     result["QC"] = qc[dataset, kind]

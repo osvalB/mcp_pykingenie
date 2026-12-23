@@ -92,8 +92,23 @@ async def test_saved_midpoints_come_from_each_submission(prepared):
     steady = fit.C50
     assert kinetic and steady and kinetic != steady
     active = fit.active_fit_result
-    assert all("C50 [µM]" not in row for row in kg.get_fitting_parameters())
-    rows = kg.get_fitting_parameters(include_midpoints=True)
-    assert {row["Fit type"]: row["C50 [µM]"] for row in rows} == {"Kinetics": kinetic, "Steady-state": steady}
-    assert all(row["C50_surface [µM]"] is None for row in rows)
+    rows = kg.get_fitting_parameters()
+    expected = {"Kinetics": kinetic, "Steady-state": steady}
+    assert {row["Fit type"] for row in rows} == set(expected)
+    for row in rows:
+        assert row["C50 (derived) [µM]"] == expected[row["Fit type"]]
+        assert row["C50_surface (derived) [µM]"] is None
+    assert all(row["C50 (derived) [µM]"] == kinetic for row in kg.get_kinetics_fitting_results())
     assert fit.active_fit_result == active
+
+
+@pytest.mark.asyncio
+async def test_dissociation_has_no_midpoints_and_both_tools_allow_opt_out(prepared):
+    await kg.run_kinetics_fitting(fitting_region="dissociation")
+    for tool in (kg.get_fitting_parameters, kg.get_kinetics_fitting_results):
+        rows = tool()
+        assert rows
+        for row in rows:
+            assert row.pop("C50 (derived) [µM]") is None
+            assert row.pop("C50_surface (derived) [µM]") is None
+        assert tool(include_midpoints=False) == rows
