@@ -36,6 +36,8 @@ async def test_uncertainty_refreshes_only_an_existing_table_after_each_batch(bat
             assert not second.is_error
             refresh.assert_called_once_with()
         assert set(batch.fit_params_kinetics_all["Name"]) == {"wt - imd", "other"}
+        if tool == "calc_leave_one_out_errors":
+            assert "Warning —" not in second.content[0].text
         cached = batch.fit_params_kinetics_all.copy()
         pd.testing.assert_frame_equal(cached, batch.get_fitting_results())
 
@@ -71,6 +73,34 @@ async def test_invalid_active_fit_does_not_hide_other_results_during_table_refre
     with pytest.warns(UserWarning, match="combined.*wt - imd"):
         first, other = await kg.calc_rss_errors()
     assert first["status"] == "failed" and other["status"] == "completed"
+    pd.testing.assert_frame_equal(batch.fit_params_kinetics_all, before)
+
+
+@pytest.mark.asyncio
+async def test_loo_refresh_warning_appears_once_after_all_dataset_verdicts(batch):
+    batch.add_fitting(deepcopy(batch.fittings["wt - imd"]), "stale")
+    await kg.run_kinetics_fitting()
+    before = batch.get_fitting_results().copy()
+    batch.fittings["stale"].assoc_lst[0][0] += 1
+    selection = {"datasets": ["wt - imd", "other"]}
+    async with Client(mcp) as client:
+        with pytest.warns(UserWarning, match="combined.*stale"):
+            plain = await client.call_tool("calc_leave_one_out_errors", selection)
+        with pytest.warns(UserWarning, match="combined.*stale"):
+            structured = await client.call_tool("calc_leave_one_out_errors", {**selection, "structured": True})
+    assert not plain.is_error and not structured.is_error
+    report = structured.structured_content["result"]
+    first, second = report["datasets"]
+    [warning] = first["warnings"]
+    assert "Previous combined kinetic table retained" in warning and "stale" in warning
+    assert second["warnings"] == [warning]
+    for message in (plain.content[0].text, report["message"]):
+        assert message.endswith(f"\nWarning — {warning}")
+        assert message.count(warning) == 1
+        for row in (first, second):
+            assert f"{row['Dataset']} — LOO completed. Uncertainty QC = pass." in message
+            assert row["status"] == "completed" and row["posterror"]["flag"] == "pass"
+            assert warning not in row["posterror"]["reasons"]
     pd.testing.assert_frame_equal(batch.fit_params_kinetics_all, before)
 
 

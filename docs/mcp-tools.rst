@@ -333,6 +333,9 @@ If a Python caller has already requested PyKinGenie's combined kinetic
 table, each batch refreshes it once across all active kinetic fits.
 If PyKinGenie detects a stale fit during the refresh, the server warns
 and keeps the previous table. Individual calculation outcomes remain available.
+The LOO summary shows each refresh warning once at the end, after all
+dataset verdicts. Structured LOO and RSS results also retain the warning
+in each dataset's ``warnings`` list.
 
 The fitting and LOO messages show the verdict for each dataset, including
 ``pass``, and identify the checks that contributed. A completed LOO calculation
