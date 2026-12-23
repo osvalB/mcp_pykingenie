@@ -1322,7 +1322,9 @@ async def calc_leave_one_out_errors(
     """Refit kinetic curves with one omission at a time for selected datasets.
 
     Each dataset's message includes the calculation status and combined
-    uncertainty QC for available LOO and RSS results. Request structured=True
+    uncertainty QC for available LOO and RSS results. Any warning about
+    refreshing the combined kinetic table appears once at the end of the
+    summary, after all dataset verdicts. Request structured=True
     for individual checks. With one fitted curve, use calc_rss_errors instead.
     A retry that produces no new usable estimates is marked failed. Previous
     estimates for this kinetic fit remain available, and retained_snapshot_id
@@ -1348,6 +1350,9 @@ async def calc_leave_one_out_errors(
             message += " Previous LOO results retained."
         if row.get("reason") and row["reason"] not in row["posterror"]["reasons"]:
             message += f" {row['reason']}"
+    table_warnings = (warning for row in rows for warning in row.get("warnings", ()))
+    for warning in dict.fromkeys(table_warnings):
+        message += f"\nWarning — {warning}"
     if structured:
         return {"message": message, "datasets": json_value(rows)}
     return message
