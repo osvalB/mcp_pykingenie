@@ -1262,6 +1262,8 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     compute_k_obs : bool
         ``'one_to_one'`` only: also fit single exponentials to each association
         to report observed rates (k_obs). False makes the fit faster.
+        A failure of this calculation is reported separately for the affected
+        dataset and leaves the fit status and post-fit QC verdict unchanged.
 
     Returns
     -------
