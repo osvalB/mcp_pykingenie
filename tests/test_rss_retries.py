@@ -112,3 +112,14 @@ async def test_incomplete_rss_is_current_until_replaced_by_new_profile(prepared)
     [completed] = await kg.calc_rss_errors()
     assert completed["status"] == "completed" and "retained_snapshot_id" not in completed
     assert kg.get_rss_results()[0]["intervals"][0]["Lower status"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_resaving_live_fitter_does_not_replace_submitted_endpoints(prepared):
+    await kg.run_kinetics_fitting()
+    await kg.calc_rss_errors()
+    before = kg.get_rss_results()
+    fit = prepared.fittings["wt - imd"]
+    fit.df_fit_ci95_details.loc[0, "Upper reason"] = "local edit"
+    fit.save_fit_result()
+    assert before and kg.get_rss_results() == before

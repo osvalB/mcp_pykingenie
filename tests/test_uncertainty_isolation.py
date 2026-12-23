@@ -6,10 +6,11 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 from mcp import Client
+from pykingenie import surface_uncertainty
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
-from mcp_pykingenie.tools import _uncertainty, update_qc_config
+from mcp_pykingenie.tools import update_qc_config
 
 
 @pytest.fixture
@@ -53,7 +54,7 @@ async def test_failed_and_skipped_loo_still_refresh_the_table_once(batch):
 
     with (
         patch.object(batch, "get_fitting_results", wraps=batch.get_fitting_results) as refresh,
-        patch.object(_uncertainty, "_loo_applicable", applicable),
+        patch.object(surface_uncertainty, "_loo_applicable", applicable),
         patch.object(batch.fittings["other"], "calc_leave_one_out_errors", side_effect=RuntimeError("refit failed")),
     ):
         rows = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
@@ -164,14 +165,14 @@ async def test_disabled_uncertainty_checks_stay_disabled(batch, monkeypatch):
 @pytest.mark.asyncio
 async def test_loo_eligibility_error_only_skips_the_affected_dataset(batch, monkeypatch):
     await kg.run_kinetics_fitting()
-    applicable = _uncertainty._loo_applicable
+    applicable = surface_uncertainty._loo_applicable
 
     def check(fit):
         if fit is batch.fittings["wt - imd"]:
             raise ValueError("unavailable trace mask")
         return applicable(fit)
 
-    monkeypatch.setattr(_uncertainty, "_loo_applicable", check)
+    monkeypatch.setattr(surface_uncertainty, "_loo_applicable", check)
     first, second = (await kg.calc_leave_one_out_errors(structured=True))["datasets"]
     assert first["status"] == "skipped"
     assert first["posterror"]["flag"] == "not_evaluated"

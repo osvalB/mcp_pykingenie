@@ -1,68 +1,13 @@
 """Standalone diagnostics outside the combined QC classifiers."""
 
-import math
 from typing import Any, Literal
 
-import numpy as np
 from mcp.server.mcpserver.exceptions import ToolError
-from numpy.lib.stride_tricks import sliding_window_view
-from scipy.stats import median_abs_deviation
 
 from mcp_pykingenie.mcp import mcp
 
 from . import _pykingenie as kg
-from ._qc import json_value
-
-
-def _noise_residuals(times, signal, boundary, window, correction_npoints) -> np.ndarray:
-    """Sample fluctuations in one phase, ordered from the transition outward."""
-    excluded = correction_npoints
-    offsets = np.asarray(times, dtype=float)[excluded:] - boundary
-    signals = np.asarray(signal, dtype=float)[excluded:]
-    nearby = np.isfinite(offsets) & (np.abs(offsets) <= window)
-    offsets, signals = offsets[nearby], signals[nearby]
-
-    if len(signals) < correction_npoints:
-        return np.array([])
-    windows = sliding_window_view(signals, correction_npoints)
-    # After aligning averages, each boundary endpoint contributes its deviation from its window mean.
-    residuals = windows[:, 0] - windows.mean(axis=1)
-    residuals = residuals[np.isfinite(residuals)]
-    return residuals - np.median(residuals) if len(residuals) else residuals
-
-
-def _local_jump_noise(
-    association_time, association, dissociation_time, dissociation, window, correction_npoints
-) -> float | None:
-    """Estimate jump noise from within-phase residuals outside the correction points."""
-    if (
-        association_time is None
-        or dissociation_time is None
-        or len(association_time) != len(association)
-        or len(dissociation_time) != len(dissociation)
-        or not math.isfinite(dissociation_time[0])
-    ):
-        return None
-    if correction_npoints == 1:
-        return 0.0  # A one-point correction matches the two endpoints exactly.
-
-    boundary = dissociation_time[0]
-    association_residuals = _noise_residuals(
-        association_time[::-1], association[::-1], boundary, window, correction_npoints
-    )
-    dissociation_residuals = _noise_residuals(dissociation_time, dissociation, boundary, window, correction_npoints)
-    if min(len(association_residuals), len(dissociation_residuals)) < 5:
-        return None
-
-    # Use representative quantiles to bound memory for densely sampled windows.
-    quantiles = np.linspace(0, 1, 256)
-    if len(association_residuals) > len(quantiles):
-        association_residuals = np.quantile(association_residuals, quantiles)
-    if len(dissociation_residuals) > len(quantiles):
-        dissociation_residuals = np.quantile(dissociation_residuals, quantiles)
-    jumps = dissociation_residuals[:, None] - association_residuals[None, :]
-    noise = float(median_abs_deviation(jumps, axis=None, scale="normal"))
-    return noise if math.isfinite(noise) else None
+from ._results import json_value
 
 
 @mcp.tool()
@@ -116,49 +61,17 @@ def check_inter_step_correction(
     at least five residuals per phase. A one-point correction has zero residual
     noise in the endpoint gap by construction.
     """
-    if correction_npoints is not None and (type(correction_npoints) is not int or correction_npoints < 1):
-        raise ToolError("correction_npoints must be a positive integer or null.")
-    if noise_multiplier is not None and (not math.isfinite(noise_multiplier) or noise_multiplier <= 0):
-        raise ToolError("noise_multiplier must be a finite, positive number or null.")
-    # 1.1.0 handles the endpoints, relative threshold and uncorrected noise.
-    # Only corrected traces need the MCP sliding-window noise estimate.
-    try:
-        checks = kg.PY_KINETICS.check_inter_step_correction(
-            threshold, noise_multiplier if correction_npoints is None else None, noise_window_seconds
-        )
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
     if not kg.PY_KINETICS.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets first.")
-    results = []
-    for name, data in checks.items():
-        traces = json_value(data["traces"])
-        flag = data["flag"]
-        if correction_npoints is not None and noise_multiplier is not None:
-            fit = kg.PY_KINETICS.fittings[name]
-            for row in traces:
-                if row["Jump"] is None:
-                    continue
-                i = row["Trace"] - 1
-                noise = _local_jump_noise(
-                    fit.time_assoc_lst[i],
-                    fit.assoc_lst[i],
-                    fit.time_disso_lst[i],
-                    fit.disso_lst[i],
-                    noise_window_seconds,
-                    correction_npoints,
-                )
-                row["Local noise"] = noise
-                row["Jump / noise"] = row["Jump"] / noise if noise else None
-                if row["Flag"] == "warn":
-                    if noise is None:
-                        row["Flag"] = "not_evaluated"
-                    elif row["Jump"] <= noise_multiplier * noise:
-                        row["Flag"] = "pass"
-            flags = {row["Flag"] for row in traces}
-            flag = "warn" if "warn" in flags else "pass" if flags == {"pass"} else "not_evaluated"
-        results.append({"Dataset": name, "Flag": flag, "Traces": traces})
-    return json_value(results)
+    try:
+        checks = kg.PY_KINETICS.check_inter_step_correction(
+            threshold, noise_multiplier, noise_window_seconds, correction_npoints=correction_npoints
+        )
+    except (TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    return json_value(
+        [{"Dataset": name, "Flag": data["flag"], "Traces": data["traces"]} for name, data in checks.items()]
+    )
 
 
 @mcp.tool()
