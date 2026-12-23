@@ -135,7 +135,7 @@ threshold of 7% and turns off the nRMSE failure threshold.
      }
    }
 
-Omitted settings stay unchanged. An invalid update leaves the stage
+On an enabled stage, omitted settings stay unchanged. An invalid update leaves the stage
 unchanged. A window such as ``below_baseline_window`` takes two fractions
 of phase duration. For ``posterror``, use ``null`` for ``rss_width_warn``
 or ``rss_width_fail`` to restore the corresponding model-specific limit.
@@ -143,7 +143,9 @@ With PyKinGenie 1.2.0, plain 1:1 fits warn at a 5-fold interval width and
 fail at 20-fold. Other models use 2.5-fold and 12.5-fold.
 
 To disable one stage, pass its name and ``enabled=false`` without settings.
-Re-enabling it starts from defaults. ``reset_qc_config`` restores defaults
+While it is disabled, threshold edits are rejected unless the same call
+includes ``"enabled": true``. Re-enabling applies the supplied settings to
+PyKinGenie defaults. ``reset_qc_config`` restores defaults
 and enables one stage or all stages. Only change thresholds or bypass
 pre-fit QC on explicit request. ``force=true`` is recorded and retains
 single-cycle and model constraints. Enabled post-fit QC still runs.

@@ -3,6 +3,7 @@
 from typing import Any, Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import StrictBool
 
 from mcp_pykingenie.mcp import mcp
 
@@ -85,12 +86,13 @@ def get_qc_config(stage: Literal["all", "prefit", "postfit", "posterror"] = "all
 
 @mcp.tool()
 def update_qc_config(
-    stage: Stage, settings: dict[str, Any] | None = None, enabled: bool | None = None
+    stage: Stage, settings: dict[str, Any] | None = None, enabled: StrictBool | None = None
 ) -> dict[str, Any]:
-    """Update one QC stage atomically. Omitted fields stay unchanged.
+    """Update one QC stage atomically. Omitted fields on active stages stay unchanged.
 
-    Pass enabled=false alone to disable. Re-enabling a disabled stage starts
-    from defaults. Explicit null disables the nRMSE failure threshold or
+    Pass enabled=false alone to disable. Changing settings on a disabled stage
+    requires enabled=true in the same call. Re-enabling applies the supplied
+    settings to PyKinGenie defaults. Explicit null disables the nRMSE failure threshold or
     restores model-specific RSS limits. Never runs fits or error calculations.
     """
     if stage not in _STAGES:
@@ -102,6 +104,8 @@ def update_qc_config(
         raise ToolError(f"Unknown {stage} fields: {', '.join(sorted(unknown))}")
     if enabled is None and not settings:
         raise ToolError("Supply settings or enabled.")
+    if settings and not before["enabled"] and enabled is not True:
+        raise ToolError(f"{stage} QC is disabled. Pass enabled=True with settings to re-enable it and apply changes.")
     toggle = None if enabled and before["enabled"] else enabled
     try:
         getattr(kg.PY_KINETICS, f"set_{stage}_qc")(toggle, **settings)

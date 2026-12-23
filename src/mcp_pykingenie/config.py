@@ -45,6 +45,8 @@ def build_server_instructions(data_dir: str) -> str:
         "parameters. Use get_qc_results for current verdicts and reasons, requesting detail "
         "only as needed. Missing evidence (not_evaluated) and disabled checks never mean pass. "
         "Never relax thresholds, disable checks or use force=true without an explicit request.\n"
+        "To change thresholds on a disabled stage, include enabled=true in the same update_qc_config call "
+        "only if the user requests reactivation.\n"
         "For a quick review, report existing evidence. For kinetic robustness use "
         "calc_leave_one_out_errors with structured=true. For full uncertainty run "
         "calc_rss_errors even if LOO is skipped, inapplicable or fails. With one fitted "

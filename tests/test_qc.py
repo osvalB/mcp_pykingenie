@@ -49,6 +49,44 @@ def test_independent_switches(stage):
     assert defaults == get_qc_config()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "settings"),
+    [
+        ("prefit", {"association_min_points": 100000}),
+        ("postfit", {"rmse_fail_threshold_percent": None}),
+        ("posterror", {"loo_cv_warn": 2}),
+    ],
+)
+async def test_disabled_stage_requires_explicit_enable_for_settings(stage, settings):
+    update_qc_config(stage, enabled=False)
+    disabled = get_qc_config()
+    with pytest.raises(ToolError, match="enabled=True"):
+        update_qc_config(stage, settings)
+    async with Client(mcp) as client:
+        payload = {"stage": stage, "settings": settings}
+        for options in ({}, {"enabled": None}, {"enabled": False}, {"enabled": 1}, {"enabled": "true"}):
+            result = await client.call_tool("update_qc_config", {**payload, **options})
+            assert result.is_error, options
+            assert "enabled" in result.content[0].text
+            assert get_qc_config() == disabled
+
+        result = await client.call_tool("update_qc_config", {**payload, "enabled": True})
+        assert not result.is_error, result.content
+        assert result.structured_content["changes"]["enabled"] is True
+    current = get_qc_config()[stage]
+    assert current["enabled"] is True
+    assert current["settings"] == {**disabled[stage]["defaults"], **settings}
+
+
+def test_invalid_reactivation_keeps_stage_disabled():
+    update_qc_config("postfit", enabled=False)
+    before = get_qc_config()
+    with pytest.raises(ToolError):
+        update_qc_config("postfit", {"rmse_warn_threshold_percent": 15}, enabled=True)
+    assert get_qc_config() == before
+
+
 @pytest.mark.parametrize(
     ("stage", "settings"),
     [

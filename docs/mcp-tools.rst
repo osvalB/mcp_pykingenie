@@ -467,6 +467,11 @@ or a grid has no feasible pair, the error identifies the dataset. The
 whole request is rejected and previous fits, uncertainty results and QC
 history stay available.
 
+While a QC stage is disabled, ``update_qc_config`` rejects threshold
+changes unless the same request includes ``enabled=true``. Re-enabling
+starts from the PyKinGenie defaults and applies the supplied settings.
+Updates to active stages can still omit ``enabled``.
+
 .. list-table::
    :header-rows: 1
 
