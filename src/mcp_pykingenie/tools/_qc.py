@@ -60,6 +60,8 @@ def _submission(data, *, full=False):
 
 def submit(analysis, kind, force, datasets=None, **options):
     """Submit the requested family once and keep batch warnings separate."""
+    if not isinstance(force, bool):
+        raise ToolError("force must be a boolean. Only True bypasses pre-fit QC.")
     if not analysis.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
     if datasets == []:
@@ -97,12 +99,22 @@ def response(message, reports, structured, *, table_warning=None):
             for reason in row["reasons"]:
                 if reason not in qc["reasons"] and reason not in row["warnings"]:
                     line += f" {reason}"
+        equilibrium_exclusions = []
         if row["exclusion_details"]:
             line += f" Used {row['fitted_curves']} of {row['selected_curves']} curves."
             for entry in row["exclusion_details"]:
                 line += f" Excluded trace {entry['trace']} ({entry['reason']})."
+                if entry["reason"] == "Association did not reach equilibrium":
+                    equilibrium_exclusions.append(str(entry["trace"]))
         lines.append(line)
-        lines.extend(f"Warning for {row['Dataset']} — {warning}" for warning in row["warnings"])
+        for warning in row["warnings"]:
+            # PyKinGenie also summarizes these exclusions in a single text warning.
+            if equilibrium_exclusions and warning == (
+                "curves left out of the steady-state fit because they did not reach "
+                f"equilibrium: {', '.join(equilibrium_exclusions)}."
+            ):
+                continue
+            lines.append(f"Warning for {row['Dataset']} — {warning}")
     if table_warning:
         lines.append(f"Warning — {table_warning}")
     message = "\n".join(lines)

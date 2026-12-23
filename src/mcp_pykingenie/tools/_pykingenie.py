@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 import pykingenie
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BeforeValidator, Field, TypeAdapter, ValidationError
+from pydantic import BeforeValidator, Field, StrictBool, TypeAdapter, ValidationError
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
@@ -1201,7 +1201,7 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
 @mcp.tool()
 async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
                                    fit_sigma: bool = False,
-                                   force: bool = False,
+                                   force: StrictBool = False,
                                    structured: bool = False,
                                    datasets: list[str] | None = None) -> str | dict[str, Any]:
     """
@@ -1262,7 +1262,7 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                                Kd2_values: KdGrid | None = None,
                                fit_signal_ratio: bool = False,
                                compute_k_obs: bool = True,
-                               force: bool = False,
+                               force: StrictBool = False,
                                structured: bool = False,
                                datasets: list[str] | None = None) -> str | dict[str, Any]:
     """

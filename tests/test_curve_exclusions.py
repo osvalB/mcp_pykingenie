@@ -79,7 +79,18 @@ async def test_forced_steady_state_reports_missing_measurements_not_proposed_exc
 async def test_steady_state_equilibrium_exclusion_and_blocked_resubmission(prepared):
     prepared.set_prefit_qc(equilibrium_max_slope=0.25)
     with pytest.warns(UserWarning, match="curves left out"):
-        [outcome] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
+        plain = await kg.run_steady_state_fitting()
+    with pytest.warns(UserWarning, match="curves left out"):
+        report = await kg.run_steady_state_fitting(structured=True)
+    [outcome] = report["datasets"]
+    [warning] = outcome["warnings"]
+    assert "curves left out" in warning and "4" in warning
+    for message in (plain, report["message"]):
+        assert message.count("Excluded trace 4 (Association did not reach equilibrium)") == 1
+        assert warning not in message
+    [saved] = kg.get_qc_results(kind="steady_state", stage="postfit")
+    assert saved["submission"]["warnings"] == [warning]
+    assert saved["submission"]["postfit"] == outcome["postfit"]
     assert outcome["excluded_curves"] == [4]
     assert "equilibrium" in outcome["exclusion_details"][0]["reason"]
     assert outcome["fitted_curves"] == 6
@@ -89,6 +100,28 @@ async def test_steady_state_equilibrium_exclusion_and_blocked_resubmission(prepa
     assert blocked["fit_status"] == "blocked"
     assert blocked["fitted_curves"] is None
     assert blocked["excluded_curves"] == blocked["exclusion_details"] == []
+
+
+@pytest.mark.asyncio
+async def test_multiple_equilibrium_exclusions_keep_unrelated_warnings(prepared, monkeypatch):
+    prepared.set_prefit_qc(association_min_signal_to_noise=0.1, equilibrium_max_slope=0.2)
+    submit = prepared.submit_steady_state_fitting
+    extra = "Independent diagnostic unavailable."
+
+    def with_diagnostic(**kwargs):
+        batch = submit(**kwargs)
+        batch["datasets"]["wt - imd"]["warnings"].append(extra)
+        return batch
+
+    monkeypatch.setattr(prepared, "submit_steady_state_fitting", with_diagnostic)
+    with pytest.warns(UserWarning, match="curves left out"):
+        report = await kg.run_steady_state_fitting(structured=True)
+    [row] = report["datasets"]
+    assert row["excluded_curves"] == [4, 5, 6, 7]
+    for trace in row["excluded_curves"]:
+        assert report["message"].count(f"Excluded trace {trace} ") == 1
+    assert row["warnings"][0] not in report["message"]
+    assert report["message"].count(extra) == 1
 
 
 @pytest.mark.asyncio
