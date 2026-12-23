@@ -58,15 +58,17 @@ def _submission(data, *, full=False):
     return row
 
 
-def submit(analysis, kind, force, **options):
+def submit(analysis, kind, force, datasets=None, **options):
     """Submit the requested family once and keep batch warnings separate."""
     if not isinstance(force, bool):
         raise ToolError("force must be a boolean. Only True bypasses pre-fit QC.")
     if not analysis.fittings_names:
         raise ToolError("No fitting datasets are available. Run initiate_fitting_datasets before fitting.")
+    if datasets == []:
+        raise ToolError("No datasets selected. Specify at least one dataset or omit datasets to fit all.")
     run = analysis.submit_steady_state_fitting if kind == "steady_state" else analysis.submit_kinetics_fitting
     try:
-        batch = run(force=force, return_report=True, **options)
+        batch = run(force=force, return_report=True, datasets=datasets, **options)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ToolError(str(exc)) from exc
     rows = []

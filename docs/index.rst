@@ -12,6 +12,7 @@ surface-based binding data, such as Octet and Gator BLI experiments.
    installation
    usage
    description
+   surface-qc
    mcp-tools
    local-testing
    modules

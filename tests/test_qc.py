@@ -1,6 +1,7 @@
 import json
 from copy import deepcopy
 
+import numpy as np
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
@@ -14,6 +15,7 @@ from mcp_pykingenie.tools import (
     reset_qc_config,
     update_qc_config,
 )
+from mcp_pykingenie.tools._results import json_value
 
 
 def test_defaults_partial_changes_windows_nulls_and_reset():
@@ -289,6 +291,48 @@ async def test_preview_model_forced_and_disabled_stages(prepared):
     assert row["postfit"]["nrmse"]["groups"]
     assert row["submission"]["postfit"]["flag"] == "disabled"
     assert row["postfit"]["flag"] == prepared.classify_steady_state_fits()[row["Dataset"]]["flag"]
+
+
+def test_trimmed_missing_observations_and_batch_summary_match_direct_analyzer(prepared):
+    fit = next(iter(prepared.fittings.values()))
+    fit.trim_time = 5
+    fit.assoc_lst[0][::3] = np.nan
+    for i in range(24):
+        prepared.add_fitting(deepcopy(fit), f"Sample {i}")
+    direct = prepared.classify_fittings()
+    results = kg.get_qc_results(stage="prefit", kind="kinetics")
+    assert len(results) == len(direct) == 25
+    for row in results:
+        check = direct[row["Dataset"]]
+        assert row["prefit"]["reasons"] == check["reasons"]
+        assert row["prefit"]["excluded_curves"] == check["excluded_curves"]
+        assert "curves" not in row["prefit"]
+    [selected] = kg.get_qc_results(stage="prefit", kind="kinetics", detail="curves", datasets=["Sample 2"])
+    assert selected["prefit"]["curves"] == json_value(direct["Sample 2"]["curves"])
+    json.dumps(selected, allow_nan=False)
+
+
+@pytest.mark.asyncio
+async def test_steady_exclusions_belong_to_saved_fit_until_new_submission(prepared):
+    update_qc_config("prefit", {"equilibrium_max_slope": 0.25})
+    with pytest.warns(UserWarning, match="curves left out"):
+        [outcome] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
+    assert outcome["excluded_curves"] == [4]
+    reset_qc_config("prefit")
+    await kg.run_kinetics_fitting()
+    [row] = kg.get_qc_results(kind="steady_state", detail="full")
+    assert row["prefit"]["excluded_curves"] == []
+    assert row["submission"]["excluded_curves"] == [4]
+    saved = kg.family_view(prepared, "steady_state").fittings[row["Dataset"]]
+    assert saved.steady_state_excluded == [4]
+    assert row["postfit"]["flag"] == outcome["postfit"]["flag"]
+    assert kg.get_rss_results(kind="steady_state")
+    update_qc_config("prefit", {"association_min_points": 10000})
+    with pytest.warns(UserWarning, match="skipped"):
+        [blocked] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
+    assert blocked["fit_status"] == "blocked"
+    assert not kg.get_rss_results(kind="steady_state")
+    assert {p["Fit type"] for p in kg.get_fitting_parameters()} == {"Kinetics"}
 
 
 def test_invalid_review_options_preserve_configuration():

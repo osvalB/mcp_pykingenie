@@ -151,7 +151,9 @@ its measured signals from the fit. Every injection in a selected cycle needs
 a finite, nonnegative concentration, including the first injection and any
 linked by ``Cycle_ID`` across sensors. Use zero only for a known zero dose.
 
-Keep ``SampleID`` on excluded injections and zero-dose references. If the
+Keep ``SampleID`` on every injection, including excluded rows and zero-dose
+references. When rebuilding specific samples, the server also checks
+unidentified rows that could belong to a requested cycle. If the
 recorded series uses explicit ``Cycle_ID`` values, keep those identifiers
 on its excluded rows too. A missing or blank identifier could hide the
 first dose or reference and change the starting occupancy. Preparation
@@ -190,10 +192,10 @@ previous results.
      - Subtract one surface-based experiment from another sensor by sensor.
    * - ``subtract_sensor_columns``
      - Subtract paired sensor columns within one surface-based experiment.
-   * - ``align_and_subtract``
-     - Align and subtract a reference sensor in one step.
+   * - ``inter_step_correction``
+     - Align the association and dissociation endpoints over the requested number of points.
    * - ``average_sensors``
-     - Average selected sensors and add the averaged traces to the experiment.
+     - Average replicate sensors with compatible sample and concentration metadata.
    * - ``delete_sensors``
      - Delete selected sensor traces from an experiment.
 
@@ -257,6 +259,34 @@ and bounds fields are cleared by passing an empty list.
    * - ``reset_xy_plot_configs``
      - Restore all XY plot settings to the defaults.
 
+Quality control
+---------------
+
+See :doc:`surface-qc` for the workflow, examples and response formats.
+The three stages are ``prefit``, ``postfit`` and ``posterror``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Tool
+     - Description
+   * - ``get_qc_config``
+     - Show the stages, settings, defaults, field descriptions and units.
+   * - ``update_qc_config``
+     - Change fields or toggle a stage on the current analyzer.
+   * - ``reset_qc_config``
+     - Restore PyKinGenie defaults for a single stage or all stages.
+   * - ``get_qc_results``
+     - Review eligibility, fit outcomes and uncertainty by stage, dataset and fit family. Supports summary, parameter, curve and full detail.
+   * - ``calc_rss_errors``
+     - Calculate kinetic 95% profile-RSS intervals and report combined post-error QC.
+   * - ``get_rss_results``
+     - Read saved intervals, confidence regions, endpoint statuses, failure reasons and retry factors.
+   * - ``check_kinetics_fit_rmse``
+     - Inspect individual kinetic phases and flagged traces. Use the combined classifier for overall fit quality.
+   * - ``check_inter_step_correction``
+     - Inspect jumps between measured phases independently of fit QC. For corrected traces pass the same ``correction_npoints`` used for correction.
+
 Fitting
 -------
 
@@ -276,6 +306,18 @@ rates (``k_obs``). If this calculation raises a warning, the message shows it
 separately for the affected dataset. The fit status and post-fit QC verdict
 stay unchanged. The structured response and saved submission keep these
 warnings in the dataset's ``warnings`` list.
+
+To rebuild specific samples after a sensor edit, pass their exact
+``SampleID`` names in ``datasets`` to ``initiate_fitting_datasets``.
+Use the same filter on ``run_kinetics_fitting`` or ``run_steady_state_fitting``
+to refit only those samples. The structured preparation response lists
+the newly generated samples under ``datasets`` and the other names under
+``retained_datasets``. If a stale fit prevents a selective refit from
+refreshing an existing combined kinetic table, the response still reports
+each requested fit's outcome. The message identifies the stale dataset.
+With ``structured=true``, the same warning appears in a top-level
+``warnings`` list, separate from the QC verdicts. This field is omitted
+when the refresh produces no warning. See :ref:`selective-regeneration`.
 
 The uncertainty verdict combines the available leave-one-out (LOO) and
 profile-RSS checks. Steady-state fitting calculates RSS intervals automatically.
@@ -305,6 +347,13 @@ can still fail QC. If LOO fails to run, a verdict may still be available
 from saved RSS intervals. In structured results, read ``posterror.flag``
 and ``posterror.reasons`` alongside the calculation status.
 
+For disconnected RSS profiles, report the pairs in ``95% CI regions``
+separately. Check ``Region error`` even when both endpoints resolved.
+``get_rss_results`` includes ``rss_region_notes`` for these cases. The QC
+summary also reports the ranges or any error missing from the native
+reasons. These notes leave the QC verdict unchanged.
+See :ref:`rss-confidence-regions`.
+
 Use ``get_qc_results(stage="posterror", detail="full")`` to compare the
 current verdict with ``posterror.snapshots``. Each kinetic LOO or RSS
 calculation and each automatic steady-state RSS calculation saves its
@@ -317,7 +366,7 @@ family. Submitting a new fit starts a new history for that family.
 ``get_leave_one_out_results(detail="full")`` and ``get_rss_results()``
 return only their own method's snapshots. If a failed retry keeps earlier
 evidence, ``retained_snapshot_id`` identifies the calculation that produced
-it.
+it. See :ref:`qc-history` for an example comparing thresholds and verdicts.
 
 If the uncertainty classifier raises an error for one dataset, its verdict
 is ``not_evaluated`` and ``posterror.reasons`` explains the error. Completed
@@ -410,7 +459,28 @@ Call ``get_qc_results(detail="full")`` to inspect ``submission.settings`` and
 of all three QC stages at submission time, including model-specific RSS
 limits. Disabled stages have null settings. Later changes to thresholds
 leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
-see how the verdict changed. Regenerating datasets clears the saved records.
+see how the verdict changed. Regenerating a dataset clears its saved records.
+
+For ``two_to_one_heterogeneous_ligand`` kinetics, omit ``Kd1_values`` or
+``Kd2_values`` (or pass ``null``) to let PyKinGenie initialize that grid.
+Each explicit grid must be a nonempty list of finite, positive numbers in
+µM. At least one pair must satisfy ``Kd1 < Kd2``
+and ``Kd2 >= 10 * min(Kd1, lowest positive concentration / 10)`` for each
+dataset to be fitted. The two lists need not have equal lengths.
+
+When you supply just one grid, the server runs a preliminary 1:1 fit on
+a copy of each eligible dataset using the requested ``linked_smax``.
+PyKinGenie 1.1 starts the automatic Kd1 grid at 0.01 times the preliminary
+Kd and ends the automatic Kd2 grid at 100 times that Kd. The server checks
+the supplied candidates against these limits and the dose bound before
+submitting the batch. With both grids automatic, PyKinGenie initializes
+them during fitting without an extra validation fit.
+
+Validation covers only the selected datasets that will be fitted, including
+otherwise blocked datasets when ``force=true``. If a preliminary fit fails
+or a grid has no feasible pair, the error identifies the dataset. The
+whole request is rejected and previous fits, uncertainty results and QC
+history stay available.
 
 While a QC stage is disabled, ``update_qc_config`` rejects threshold
 changes unless the same request includes ``enabled=true``. Re-enabling
@@ -423,19 +493,19 @@ Updates to active stages can still omit ``enabled``.
    * - Tool
      - Description
    * - ``initiate_fitting_datasets``
-     - Generate fitting datasets from a sample info JSON table. PyKinGenie validates each relevant row before replacing fits. Unselected injections and zero-dose references supply cycle history only. ``trim_time`` leaves the first seconds of each association and dissociation out of the kinetic fits (e.g. the SPR bulk spike).
+     - Generate datasets from selected positive-concentration traces. Set ``structured=true`` for an eligibility preview. ``trim_time`` excludes initial seconds from kinetic fitting.
    * - ``run_steady_state_fitting``
-     - Run steady-state fitting as an alternative to kinetic fitting, keeping existing kinetic results. Supports ``one_to_one`` and ``two_to_one``.
+     - Run ``one_to_one``, ``two_to_one`` or ``two_to_one_heterogeneous_ligand`` with automatic post-fit checks and RSS profiles. Existing kinetic results remain available.
    * - ``run_kinetics_fitting``
-     - Run kinetic fitting as an alternative to standalone steady-state fitting, keeping existing steady-state results. The tool handles PyKinGenie's required starting values internally. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
+     - Fit kinetics directly and retain existing steady-state results. ``one_to_one`` supports ``association_dissociation``, ``association``, and ``dissociation``; ``one_to_one_mtl``, ``one_to_one_if``, ``two_to_one``, ``two_to_one_heterogeneous_ligand`` and ``bivalent_analyte`` support only ``association_dissociation``. ``fit_signal_ratio`` lets ``one_to_one_if`` fit a separate signal for the induced complex; ``compute_k_obs=False`` skips the per-curve observed rates of ``one_to_one`` for a faster fit.
    * - ``calc_leave_one_out_errors``
      - Calculate leave-one-out errors for fitted kinetic parameters. Run after ``run_kinetics_fitting``.
    * - ``get_leave_one_out_results``
-     - Retrieve the leave-one-out mean and standard deviation for fitted thermodynamic parameters.
+     - Read kinetic leave-one-out means and standard deviations. Request omissions for individual refits and failure reasons.
    * - ``get_kinetics_fitting_results``
      - Retrieve fitting results, including ``Kd``, ``k_off``, ``Smax``, and derived ``k_on``.
    * - ``get_fitting_parameters``
-     - Retrieve kinetic and steady-state fitted parameters, labeled by fit type and dataset. Returns an empty list before fitting.
+     - Retrieve parameters by dataset and family. Use ``include_qc=true`` for current quality flags.
    * - ``get_correlation_matrices``
      - Retrieve the correlation matrix of the fitted parameters for each fitting dataset, for the latest ``kinetics`` (default) or ``steady_state`` fit. Correlations near ±1 mean two parameters trade off and cannot be determined separately.
    * - ``create_export_df``

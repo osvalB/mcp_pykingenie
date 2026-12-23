@@ -180,9 +180,23 @@ Once connected through your MCP client, ask your AI assistant to run a flow like
 5. plot all the steps
 6. show me the sample information
 7. create a fitting dataset using sample wt - imd
-8. run kinetic fitting with a one-to-one model
-9. plot the fitted curves
+8. check eligibility and fit one-to-one kinetics if possible
+9. plot the fitted curves and explain any post-fit warnings
+10. assess uncertainty with leave-one-out and RSS where applicable
 ```
+
+## Surface quality control
+
+PyKinGenie 1.2.0 or later checks eligibility before fitting and reviews
+converged kinetic and steady-state fits automatically. Use
+`get_qc_results` to inspect the evidence for each dataset. For uncertainty,
+`calc_leave_one_out_errors` measures sensitivity to omitted curves and
+`calc_rss_errors` profiles kinetic confidence intervals. Steady-state fits
+already include RSS profiles.
+
+See the [QC guide](docs/surface-qc.rst) for settings, response formats and
+examples. Run the [Octet example](examples/surface_qc.py) from a checkout
+with `uv run python examples/surface_qc.py`.
 
 ## XY plots
 

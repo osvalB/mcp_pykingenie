@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 import pykingenie
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BeforeValidator, StrictBool
+from pydantic import BeforeValidator, Field, StrictBool, TypeAdapter, ValidationError
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.server import DATA_DIR, EXAMPLE_DATA_DIR, PY_KINETICS
@@ -28,6 +28,22 @@ KINETIC_FITTING_MODEL_REGIONS = {
     "two_to_one_heterogeneous_ligand": {"association_dissociation"},
     "bivalent_analyte": {"association_dissociation"},
 }
+
+# Prevent the transport from coercing booleans or strings to doses.
+_Kd = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+KdGrid = Annotated[list[_Kd], Field(strict=True, min_length=1)]
+_grid = TypeAdapter(KdGrid)
+
+
+def _grid_input(name, values):
+    """Apply the same input schema to direct Python calls as to MCP requests."""
+    if values is None:
+        return None
+    try:
+        return _grid.validate_python(values)
+    except ValidationError as exc:
+        raise ToolError(f"{name} must be null or a nonempty list of finite, positive numbers.") from exc
+
 
 CORRELATION_KINDS = {"kinetics", "steady_state"}
 
@@ -1055,7 +1071,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
                               trim_time: Annotated[float, BeforeValidator(_reject_boolean_time)] | None = None,
                               steady_state_model: str = "one_to_one",
                               fit_sigma: bool = False,
-                              structured: bool = False) -> str | dict[str, Any]:
+                              structured: bool = False,
+                              datasets: list[str] | None = None) -> str | dict[str, Any]:
     """
     Generate PyKinGenie fitting objects from sample metadata JSON.
 
@@ -1065,8 +1082,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     A template for the JSON representation can be generated using the
     ``obtain_sample_info_table`` tool. The user can edit the JSON string to select
     only the data they want to fit, change analyte concentrations, change sample
-    names, and alter Smax grouping. Without metadata, every trace in the
-    default table is used.
+    names, and alter Smax grouping. Without metadata, selection uses the
+    current default table, including its default selection flags.
 
     The metadata is checked before the existing fitting objects are reset, so
     invalid or ambiguous rows leave the current fits untouched. To exclude a
@@ -1074,7 +1091,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     preserves cycle history so the model can fit the initial occupancy after
     a gap. Even excluded injections in a selected cycle require a finite,
     nonnegative concentration. Use zero only for a known zero dose.
-    Keep SampleID on excluded injections and zero-dose references. If an
+    Keep SampleID on all injections, including excluded rows and zero-dose
+    references. Selective preparation checks unidentified injections against
+    the requested cycles before discarding unrelated rows. If an
     acquisition uses explicit Cycle_ID values, supply them on its excluded
     rows too. You can omit Cycle_ID throughout an inferred series.
     Only selected positive doses contribute signals to the fit. For every
@@ -1099,7 +1118,9 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
     Parameters
     ----------
     sample_info : list[dict] | str | None
-        Sample metadata records, or a JSON string with them.
+        Sample metadata records, or a JSON string with them. Validation
+        errors identify the original one-based row and its SampleID when
+        available, even when regenerating only selected datasets.
     trim_time : float, optional
         Finite, nonnegative number of seconds to omit from the start of each
         association and dissociation in kinetic fits. For example, use 1-5 s
@@ -1107,11 +1128,23 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         plotted and the models start at the original step times. Omit to use
         the saved CSV trim or zero for new data.
         Invalid values leave existing fits and uncertainty results unchanged.
+    steady_state_model : str
+        Model for the eligibility preview. Use the same model on submission.
+    fit_sigma : bool
+        Include the cooperativity parameter in the two-site preview.
+    structured : bool
+        Request a preview of kinetic and steady-state eligibility with blocking
+        reasons and proposed curve exclusions.
+    datasets : list of str, optional
+        Rebuild only these exact SampleID values. Other fits and QC histories
+        stay intact. Pass the full metadata for each sample, including omitted
+        injections, and reapply custom trim_time. Omit datasets to replace all.
+        Use the same names when fitting to leave the other results unchanged.
 
     Returns
     -------
-    str
-        A message listing the names of the generated fitting datasets.
+    str or dict
+        Dataset names or a message with per-dataset pre-fit checks.
     """
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
         raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
@@ -1129,6 +1162,7 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         prepared = PY_KINETICS.prepare_surface_fittings(
             sample_info,
             require_both_phases=True,
+            datasets=datasets,
             preview=structured,
             steady_state_model=steady_state_model,
             fit_sigma=fit_sigma,
@@ -1147,6 +1181,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
             f"Converted {conversion['unit']} to μM (×{factor}) for {conversion['sample']} "
             f"in {count} row{'s' if count != 1 else ''}.\n"
         )
+    if prepared["retained"]:
+        message += f"Retained existing datasets: {', '.join(prepared['retained'])}.\n"
     if not structured:
         return message
     rows = [
@@ -1157,6 +1193,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
         for name in prepared["generated"]
     ]
     result = {"message": message, "datasets": rows}
+    if datasets is not None:
+        result["retained_datasets"] = prepared["retained"]
     return result
 
 
@@ -1164,7 +1202,8 @@ def initiate_fitting_datasets(sample_info: list[dict[str, Any]] | str | None = N
 async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
                                    fit_sigma: bool = False,
                                    force: StrictBool = False,
-                                   structured: bool = False) -> str | dict[str, Any]:
+                                   structured: bool = False,
+                                   datasets: list[str] | None = None) -> str | dict[str, Any]:
     """
     Run PyKinGenie steady-state fitting for generated fitting datasets.
 
@@ -1182,12 +1221,18 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
     fit_sigma : bool
         If True with ``'two_to_one'`` steady-state fitting, fit the shared
         cooperativity factor sigma.
+    force : bool
+        Bypass pre-fit QC only on explicit request. Single-cycle and model
+        identifiability constraints still apply.
+    structured : bool
+        Include per-dataset outcomes, exclusions, post-fit QC and RSS quality.
+    datasets : list of str, optional
+        Fit only these prepared datasets, preserving the others. Omit to fit all.
 
     Returns
     -------
-    str
-        Set structured=True for per-dataset outcomes, exclusions and QC.
-        Only set force=True on explicit request to bypass pre-fit QC.
+    str or dict
+        Submission message or a message with dataset records.
     """
     if steady_state_model not in STEADY_STATE_FITTING_MODELS:
         valid_models = ", ".join(sorted(STEADY_STATE_FITTING_MODELS))
@@ -1197,7 +1242,7 @@ async def run_steady_state_fitting(steady_state_model: str = 'one_to_one',
         )
 
     outcomes, table_warning = _qc.submit(
-        PY_KINETICS, "steady_state", force,
+        PY_KINETICS, "steady_state", force, datasets=datasets,
         fitting_model=steady_state_model,
         fit_sigma=fit_sigma,
     )
@@ -1213,17 +1258,17 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
                                fitting_region: str = 'association_dissociation',
                                linked_smax: bool = False,
                                fit_sigma: bool = False,
-                               Kd1_values : list = None,
-                               Kd2_values : list = None,
+                               Kd1_values: KdGrid | None = None,
+                               Kd2_values: KdGrid | None = None,
                                fit_signal_ratio: bool = False,
                                compute_k_obs: bool = True,
                                force: StrictBool = False,
-                               structured: bool = False) -> str | dict[str, Any]:
+                               structured: bool = False,
+                               datasets: list[str] | None = None) -> str | dict[str, Any]:
     """
     Run PyKinGenie kinetic fitting for generated fitting datasets.
 
-    This calculates the starting values required by PyKinGenie internally, then
-    calls ``PY_KINETICS.submit_kinetics_fitting`` with the selected kinetic
+    PyKinGenie initializes the kinetic fit directly using the selected kinetic
     model, fitted region, Smax sharing setting, and optional two-site
     cooperativity setting. Use ``run_steady_state_fitting`` separately only
     when you want a standalone steady-state fit. Existing steady-state fitting
@@ -1255,9 +1300,14 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
         If True with ``'two_to_one'`` kinetic fitting, fit the shared
         cooperativity factor sigma.
     Kd1_values : list, optional
-        Candidate Kd1 values for the heterogeneous ligand grid search.
+        Heterogeneous-ligand Kd1 candidates in µM. Supply a nonempty list
+        of finite, positive numbers or null for automatic initialization.
     Kd2_values : list, optional
-        Candidate Kd2 values for the heterogeneous ligand grid search.
+        Kd2 candidates in µM, with the same rules as Kd1. Each eligible
+        dataset needs a pair with Kd1 < Kd2 within its fitting bounds.
+        With one automatic grid, a preliminary 1:1 fit on a copy of each
+        eligible dataset checks the grid before submission. A validation
+        error preserves the previous fits, uncertainty results and QC history.
     fit_signal_ratio : bool
         ``'one_to_one_if'`` only: fit a different signal for the induced
         complex than for the intermediate complex.
@@ -1266,12 +1316,17 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
         to report observed rates (k_obs). False makes the fit faster.
         A failure of this calculation is reported separately for the affected
         dataset and leaves the fit status and post-fit QC verdict unchanged.
+    force : bool
+        Bypass pre-fit QC only on explicit request. Enabled post-fit QC still runs.
+    structured : bool
+        Include per-dataset convergence status, reasons and post-fit QC.
+    datasets : list of str, optional
+        Fit only these prepared datasets, preserving the others. Omit to fit all.
 
     Returns
     -------
-    str
-        Set structured=True for per-dataset outcomes and QC. Only set
-        force=True on explicit request to bypass pre-fit QC.
+    str or dict
+        Submission message or a message with dataset records.
     """
     valid_regions = KINETIC_FITTING_MODEL_REGIONS.get(fitting_model)
     if valid_regions is None:
@@ -1288,8 +1343,12 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
             f"'{fitting_region}'. Valid regions: {valid_regions_message}."
         )
 
+    if fitting_model == "two_to_one_heterogeneous_ligand":
+        Kd1_values = _grid_input("Kd1_values", Kd1_values)
+        Kd2_values = _grid_input("Kd2_values", Kd2_values)
+
     outcomes, table_warning = _qc.submit(
-        PY_KINETICS, "kinetics", force,
+        PY_KINETICS, "kinetics", force, datasets=datasets,
         fitting_model=fitting_model,
         fitting_region=fitting_region,
         shared_smax=linked_smax,
@@ -1405,6 +1464,9 @@ def get_rss_results(
 ) -> list[dict[str, Any]]:
     """Read saved profile-RSS intervals, endpoint statuses, reasons and bound retries without refitting.
 
+    If 95% CI regions contains multiple pairs, report each range separately.
+    The outer limits span unsupported gaps. Report any Region error even if
+    both endpoints resolved. See rss_region_notes for these cases.
     Snapshots preserve the uncertainty QC verdict and settings at each RSS calculation.
     Read calculation for the latest attempt's status and reason. If it failed,
     retained_snapshot_id identifies the earlier profile still in use.
@@ -1467,8 +1529,10 @@ def get_qc_results(
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
-    Post-error QC reads recorded LOO and RSS evidence only. Missing evidence
-    is not_evaluated. No stage starts a fit or estimates uncertainty.
+    For a fitted dataset, posterror.methods lists the methods contributing
+    to the current verdict. Read each calculation's response for its status
+    and any reason for skipping it. Missing evidence is not_evaluated.
+    No stage starts a fit or estimates uncertainty.
     """
     if stage in ("all", "prefit") and steady_state_model not in STEADY_STATE_FITTING_MODELS:
         raise ToolError(f"Unknown steady-state fitting model {steady_state_model!r}.")
@@ -1596,7 +1660,7 @@ def create_export_df(export_type: str = 'raw') -> list[dict[str, Any]]:
     ----------
     export_type : str
         Signal type to export. Accepts ``'raw'``, ``'fit'``, or ``'fitted'``.
-        ``'fitted'`` is normalized to PyKinGenie's ``'fit'`` spelling.
+        Use Fitting and Trace together to identify a curve across datasets.
 
     Returns
     -------

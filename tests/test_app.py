@@ -1434,15 +1434,10 @@ async def test_mcp_server_two_site_fit():
         assert np.isclose(rmax_pl_fit, rmax_pl_true, rtol=0.1)
         assert np.isclose(rmax_lpl_fit, rmax_lpl_true, rtol=0.1)
 
-"""
-Fake test only to trigger running the heterogeneous
-two-site fitting routine in the MCP server. The actual fitting is tested
-in the pykingenie package.
-"""
 
 @pytest.mark.asyncio
-async def test_mcp_server_two_site_fit_fake():
-    """Testing MCP server."""
+async def test_mcp_server_heterogeneous_ligand_null_grid_and_solver_failure(monkeypatch):
+    """Exercise client validation and a deterministic solver failure independent of SciPy."""
     async with Client(mcp) as client:
 
         csv_name = "simulation_KinGenie_kon-2_koff-0.1_sigma-2_plRmax-3.5_pl2_Rmax-7.csv"
@@ -1474,14 +1469,77 @@ async def test_mcp_server_two_site_fit_fake():
             _result_data(result), "Steady-state fitting submitted with model: two_to_one_heterogeneous_ligand."
         )
 
-        result = await client.call_tool("run_kinetics_fitting", {
-            "fitting_model": "two_to_one_heterogeneous_ligand",
-            "fitting_region": "association_dissociation",
-            "linked_smax": False,
-            "Kd1_values": None,
-            "Kd2_values": None
-        })
+        def fail(**options):
+            assert options["Kd1_values"] is None and options["Kd2_values"] is None
+            raise RuntimeError("solver did not converge")
 
-        assert "Kinetics fitting submitted with model: "
-        "two_to_one_heterogeneous_ligand, region: association_dissociation, "
-        "linked Smax: False, Kd1_values: None, Kd2_values: None." == _result_data(result)
+        fit = next(iter(server.PY_KINETICS.fittings.values()))
+        monkeypatch.setattr(fit, "fit_two_site_heterogeneous_ligand_assoc_and_disso", fail)
+        with pytest.warns(UserWarning, match="solver did not converge"):
+            result = await client.call_tool("run_kinetics_fitting", {
+                "fitting_model": "two_to_one_heterogeneous_ligand",
+                "fitting_region": "association_dissociation",
+                "linked_smax": False,
+                "Kd1_values": None,
+                "Kd2_values": None,
+            })
+        assert not result.is_error
+        assert _result_data(result).startswith(
+            "Kinetics fitting submitted with model: "
+            "two_to_one_heterogeneous_ligand, region: association_dissociation, "
+            "linked Smax: False, Kd1 values: None, Kd2 values: None."
+        )
+        assert "solver did not converge" in _result_data(result)
+        [report] = _result_data(await client.call_tool("get_qc_results", {"kind": "kinetics"}))
+        assert report["fit_status"] == "failed"
+        assert report["postfit"]["flag"] == "not_evaluated"
+
+
+@pytest.mark.asyncio
+async def test_qc_mcp_configuration_reclassification_and_legacy_text(prepared):
+    async with Client(mcp) as client:
+        async def call(tool, **arguments):
+            result = await client.call_tool(tool, arguments)
+            assert not result.is_error, result.content
+            data = _result_data(result)
+            json.dumps(data, allow_nan=False)
+            return data
+
+        tools = {tool.name for tool in (await client.list_tools()).tools}
+        assert {
+            "get_qc_config", "update_qc_config", "reset_qc_config", "get_qc_results",
+            "calc_rss_errors", "get_rss_results", "check_kinetics_fit_rmse", "check_inter_step_correction",
+        } <= tools
+        defaults = await call("get_qc_config")
+        assert all(settings["enabled"] for settings in defaults.values())
+        legacy = await call("run_kinetics_fitting")
+        assert isinstance(legacy, str) and "Kinetics fitting submitted" in legacy
+        before = await call("get_fitting_parameters")
+        changed = await call("update_qc_config", stage="postfit", settings={
+            "rmse_warn_threshold_percent": 0.0001, "rmse_fail_threshold_percent": None,
+        })
+        assert changed["settings"]["rmse_fail_threshold_percent"] is None
+        invalid = await client.call_tool("update_qc_config", {
+            "stage": "postfit", "settings": {"rmse_min_signal_to_noise": -1},
+        })
+        assert invalid.is_error
+        assert (await call("get_qc_config", stage="postfit"))["postfit"]["settings"] == changed["settings"]
+        [report] = await call("get_qc_results", kind="kinetics")
+        assert report["submission"]["postfit"]["flag"] == "pass"
+        assert report["postfit"]["flag"] == "warn"
+        assert report["posterror"]["flag"] == "not_evaluated"
+        assert "curves" not in report["prefit"] and "nrmse" not in report["postfit"]
+        assert await call("get_fitting_parameters") == before
+        assert not await call("get_rss_results")
+        [diagnostic] = await call("check_kinetics_fit_rmse")
+        assert diagnostic["Flag"] == "warn" and diagnostic["Flagged curves"]
+        assert await call("reset_qc_config") == defaults
+        [restored] = await call("get_qc_results", kind="kinetics", stage="postfit")
+        assert restored["postfit"] == report["submission"]["postfit"]
+        assert await call("get_leave_one_out_results") == []
+        result = await call("calc_leave_one_out_errors", structured=True)
+        assert result["datasets"][0]["status"] == "completed"
+        omissions = await call("get_leave_one_out_results", detail="omissions")
+        assert {item["Trace"] for item in omissions} == set(range(1, 8))
+        flags = await call("get_fitting_parameters", include_qc=True)
+        assert flags[0]["QC"]["posterror"] == result["datasets"][0]["posterror"]["flag"]
