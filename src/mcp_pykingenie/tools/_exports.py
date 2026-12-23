@@ -4,7 +4,6 @@ These tools only read the fitting objects in ``PY_KINETICS``; they never run a
 fit or create datasets.
 """
 
-import math
 from typing import Any
 
 import numpy as np
@@ -13,21 +12,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_pykingenie.mcp import mcp
 
 from . import _pykingenie as kg
+from ._results import json_value
 
 EXPORT_KINDS = ("datasets", "kinetic-curves", "steady-state-curves")
 
 
 def _has_values(value) -> bool:
     return value is not None and len(value) > 0
-
-
-def _python_value(value):
-    """Convert NumPy scalars to Python and non-finite floats to None."""
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return value
 
 
 def _trace_records(dataset: str, fit, kind: str) -> list[dict[str, Any]]:
@@ -52,7 +43,8 @@ def _trace_records(dataset: str, fit, kind: str) -> list[dict[str, Any]]:
         # PyKinGenie usually stores one name per Smax group, not per trace.
         group_names = dict(zip(unique_groups, names, strict=True)) if len(names) == len(unique_groups) else {}
         for trace, (group, concentration, time, signal) in enumerate(
-                zip(groups, concentrations, times, signals, strict=True)):
+            zip(groups, concentrations, times, signals, strict=True)
+        ):
             if signal is None:
                 continue  # A partially fitted dataset has no curve for this trace.
             if len(time) != len(signal):
@@ -61,10 +53,19 @@ def _trace_records(dataset: str, fit, kind: str) -> list[dict[str, Any]]:
                 name = group_names.get(group)
             else:
                 name = names[trace] if len(names) == len(signals) else None
-            rows.extend({"Dataset": dataset, "Trace": trace + 1, "ID": name, "Smax_ID": group,
-                         "Type": phase, "Time": t, "Signal": y,
-                         "Analyte_concentration_micromolar": concentration}
-                        for t, y in zip(time, signal, strict=True))
+            rows.extend(
+                {
+                    "Dataset": dataset,
+                    "Trace": trace + 1,
+                    "ID": name,
+                    "Smax_ID": group,
+                    "Type": phase,
+                    "Time": t,
+                    "Signal": y,
+                    "Analyte_concentration_micromolar": concentration,
+                }
+                for t, y in zip(time, signal, strict=True)
+            )
     return rows
 
 
@@ -81,9 +82,16 @@ def _steady_state_records(dataset: str, fit) -> list[dict[str, Any]]:
     for group, xs, ys in zip(groups, concentrations, signals, strict=True):
         if len(xs) != len(ys):
             raise ValueError("Steady-state concentrations and signals do not match.")
-        rows.extend({"Dataset": dataset, "Smax_ID": group, "Type": "Steady-state",
-                     "Analyte_concentration_micromolar": x, "Signal": y}
-                    for x, y in zip(xs, ys, strict=True))
+        rows.extend(
+            {
+                "Dataset": dataset,
+                "Smax_ID": group,
+                "Type": "Steady-state",
+                "Analyte_concentration_micromolar": x,
+                "Signal": y,
+            }
+            for x, y in zip(xs, ys, strict=True)
+        )
     return rows
 
 
@@ -103,9 +111,14 @@ def get_export_availability() -> dict[str, bool]:
     steady = kg.family_view(kg.PY_KINETICS, "steady_state")
     return {
         "datasets": bool(kg.PY_KINETICS.fittings_names),
-        "kinetic-curves": any(_has_values(getattr(fit, field, None)) for fit in kinetics.fittings.values()
-                              for field in ("signal_assoc_fit", "signal_disso_fit")),
-        "steady-state-curves": any(_has_values(getattr(fit, "signal_ss_fit", None)) for fit in steady.fittings.values()),
+        "kinetic-curves": any(
+            _has_values(getattr(fit, field, None))
+            for fit in kinetics.fittings.values()
+            for field in ("signal_assoc_fit", "signal_disso_fit")
+        ),
+        "steady-state-curves": any(
+            _has_values(getattr(fit, "signal_ss_fit", None)) for fit in steady.fittings.values()
+        ),
     }
 
 
@@ -150,4 +163,4 @@ def get_export_data(kind: str) -> list[dict[str, Any]]:
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
-    return [{key: _python_value(value) for key, value in row.items()} for row in rows]
+    return json_value(rows)

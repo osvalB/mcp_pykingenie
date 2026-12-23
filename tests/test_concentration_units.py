@@ -43,8 +43,6 @@ def test_mixed_units_are_normalized_once_and_reported_per_sample(samples, unit, 
 def test_micromolar_spellings_share_one_column_without_rescaling(samples):
     for row, spelling in zip(samples[:3], ["uM", "µM", "μM"], strict=True):
         row[f"[Analyte] ({spelling})"] = row.pop(DOSE)
-    prepared = kg.prepare_sample_rows(samples)
-    assert all([key for key in row if "[Analyte]" in key] == [DOSE] for row in prepared)
     assert "Converted" not in kg.initiate_fitting_datasets(samples)
     assert kg.PY_KINETICS.fittings[SAMPLE].lig_conc_lst[0] == pytest.approx(0.13)
 

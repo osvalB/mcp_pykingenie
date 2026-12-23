@@ -1,6 +1,5 @@
 """Read exported CSVs with a fresh PyKinGenie analyzer and through MCP."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +34,8 @@ def reload_csv(path):
     fresh.load([path])
     fresh.merge_ligand_conc_df()
     fresh.generate_fittings(fresh.combined_ligand_conc_df)
-    return fresh.fittings["simulation"]
+    [restored] = fresh.fittings.values()
+    return restored
 
 
 def assert_round_trip(original, loaded, fitted=False):
@@ -101,15 +101,15 @@ async def test_single_cycle_mcp_export_and_reimport():
         await call("delete_experiment", experiment_ids="original")
         await call("import_binding_data", paths=record["path"], exp_name="round trip")
         await call("initiate_fitting_datasets")
-        assert_round_trip(fit, kg.PY_KINETICS.fittings["simulation"])
+        assert_round_trip(fit, kg.PY_KINETICS.fittings[Path(record["path"]).stem])
 
 
-def test_omitted_injection_splits_linked_traces_without_fabricating_history():
+def test_explicit_split_series_exports_omitted_injection_without_fabricating_history():
     kg.import_binding_data(str(DATA / "single_cycle_kingenie.csv"))
     rows = kg.obtain_sample_info_table()
     rows[3]["Select"] = False
     kg.initiate_fitting_datasets(rows)
-    first, second = export_csv()
+    first, second = export_csv(split_series=True)
     assert first["traces"] == [1, 2, 3]
     assert second["traces"] == [4, 5, 6, 7]
     assert not first["warnings"]
@@ -137,26 +137,13 @@ async def test_carterra_refit_with_recorded_phase_timing(use_all):
     await kg.run_kinetics_fitting(linked_smax=True)
     original = kg.PY_KINETICS.fittings["AE.A244"]
 
-    # Use only public PyKinGenie APIs and the recorded options in the CSV.
-    loaded = reload_csv(record["path"])
-    options = json.loads(pd.read_csv(record["path"], nrows=1).at[0, "KineticsFitter_options"])
-    restored = pykingenie.KineticsFitter(
-        loaded.time_assoc_lst,
-        loaded.assoc_lst,
-        loaded.lig_conc_lst,
-        loaded.time_disso_lst,
-        loaded.disso_lst,
-        smax_id=loaded.smax_id,
-        name_lst=loaded.names,
-        cycle_id=loaded.cycle_id,
-        **options,
-    )
-    restored.get_steady_state()
+    restored = pykingenie.read_surface_fitter(record["path"])
+    assert restored.sample_id == "AE.A244"
     fresh = pykingenie.KineticsAnalyzer()
     fresh.add_fitting(restored, "AE.A244")
     fresh.submit_kinetics_fitting(shared_smax=True)
     assert restored.initial_state_traces == original.initial_state_traces
-    np.testing.assert_allclose(restored.params, original.params, rtol=1e-5, atol=1e-10)
+    np.testing.assert_array_equal(restored.params, original.params)
 
 
 def test_multiple_datasets_get_distinct_safe_files(octet):
@@ -179,4 +166,62 @@ async def test_incomplete_predictions_cannot_be_read_as_complete_injections(octe
     await kg.run_kinetics_fitting(fitting_region="association")
     with pytest.raises(ToolError, match="both association and dissociation"):
         export_csv("fit")
+    assert not list(Path(kg.DATA_DIR).glob("*.csv"))
+
+
+@pytest.mark.asyncio
+async def test_default_csv_reloads_one_joint_fit_with_saved_trim_and_restarts():
+    kg.import_binding_data(str(DATA / "single_cycle_kingenie.csv"), exp_name="original")
+    rows = kg.obtain_sample_info_table()
+    for row in rows:
+        row["SampleID"] = "001"
+    rows[3]["Select"] = False
+    kg.initiate_fitting_datasets(rows, trim_time=0.25)
+    await kg.run_kinetics_fitting()
+    before = kg.PY_KINETICS.fittings["001"]
+    [record] = export_csv()
+    assert record["traces"] == list(range(1, 8))
+    kg.delete_experiment("original")
+    kg.import_binding_data(record["path"], exp_name="restored")
+    kg.initiate_fitting_datasets()
+    await kg.run_kinetics_fitting()
+    after = kg.PY_KINETICS.fittings["001"]
+    assert after.trim_time == before.trim_time == 0.25
+    assert after.initial_state_traces == before.initial_state_traces == (3,)
+    assert before.params is not None
+    np.testing.assert_array_equal(after.params, before.params)
+    for field in ("signal_assoc_fit", "signal_disso_fit"):
+        for left, right in zip(getattr(before, field), getattr(after, field), strict=True):
+            np.testing.assert_array_equal(left, right)
+    kg.initiate_fitting_datasets(trim_time=0)
+    assert kg.PY_KINETICS.fittings["001"].trim_time == 0
+
+
+def test_failed_batch_leaves_no_partial_csv_files(octet, monkeypatch):
+    from mcp_pykingenie.tools import _surface_csv
+
+    kg.initiate_fitting_datasets(octet + [dict(row, SampleID="second") for row in octet])
+    [previous] = export_csv(dataset="second")
+    original = _surface_csv.write_surface_csv
+    written = []
+
+    def fail_second(table, stream):
+        written.append(stream.name)
+        if len(written) == 2:
+            raise OSError("write interrupted")
+        original(table, stream)
+
+    monkeypatch.setattr(_surface_csv, "write_surface_csv", fail_second)
+    with pytest.raises(OSError, match="write interrupted"):
+        export_csv()
+    assert len(written) == 2
+    assert all(not Path(path).exists() for path in written)
+    assert Path(previous["path"]).is_file()
+
+
+def test_export_requires_a_valid_type_and_prepared_measurements():
+    with pytest.raises(ToolError, match="export_type"):
+        export_csv("summary")
+    with pytest.raises(ToolError, match="initiate_fitting_datasets"):
+        export_csv()
     assert not list(Path(kg.DATA_DIR).glob("*.csv"))
