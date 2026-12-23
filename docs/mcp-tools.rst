@@ -397,6 +397,11 @@ limits. Disabled stages have null settings. Later changes to thresholds
 leave this record intact. Compare ``submission.postfit`` with ``postfit`` to
 see how the verdict changed. Regenerating datasets clears the saved records.
 
+While a QC stage is disabled, ``update_qc_config`` rejects threshold
+changes unless the same request includes ``enabled=true``. Re-enabling
+starts from the PyKinGenie defaults and applies the supplied settings.
+Updates to active stages can still omit ``enabled``.
+
 .. list-table::
    :header-rows: 1
 
