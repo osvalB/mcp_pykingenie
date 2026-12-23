@@ -105,19 +105,18 @@ async def test_dose_bound_only_applies_to_datasets_that_will_be_fitted(prepared)
     "left, right",
     [([1, 0.0001], [0.0001, 0.001]), ([0.00001], [0.0001]), ([0.001], None), (None, [1]), (None, None)],
 )
-async def test_mcp_accepts_any_feasible_pair_or_automatic_grid(prepared, monkeypatch, left, right):
-    submit = Mock()
-    monkeypatch.setattr(
-        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
-    )
+async def test_mcp_accepts_any_feasible_pair_or_automatic_grid(prepared, left, right):
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "run_kinetics_fitting", {"fitting_model": MODEL, "Kd1_values": left, "Kd2_values": right}
+            "run_kinetics_fitting",
+            {"fitting_model": MODEL, "Kd1_values": left, "Kd2_values": right, "structured": True},
         )
         assert not result.is_error, result.content
-    submit.assert_called_once()
-    assert submit.call_args.kwargs["Kd1_values"] == left
-    assert submit.call_args.kwargs["Kd2_values"] == right
+        batch = result.structured_content
+        [row] = batch.get("result", batch)["datasets"]
+    assert row["fit_status"] == "converged"
+    assert row["settings"]["Kd1_values"] == left
+    assert row["settings"]["Kd2_values"] == right
 
 
 @pytest.mark.asyncio
@@ -128,46 +127,31 @@ async def test_automatic_grid_uses_each_dataset_and_rejects_whole_batch_before_s
     await kg.run_kinetics_fitting()
     await kg.calc_rss_errors()
     before = saved_results()
-    submit = Mock()
-    monkeypatch.setattr(
-        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
-    )
     # 0.001 µM is feasible for the first sample, below the bound for the second.
-    options = {"fitting_model": MODEL, "Kd2_values": [0.001]}
-    with pytest.raises(ToolError, match="higher doses.*Kd2 >="):
-        await kg.run_kinetics_fitting(**options)
-    submit.assert_not_called()
+    options = {"fitting_model": MODEL, "Kd2_values": [0.001], "structured": True}
+    with monkeypatch.context() as patch:
+        submit = Mock(side_effect=AssertionError("invalid grid reached the optimizer"))
+        patch.setattr(type(other), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit)
+        with pytest.raises(ToolError, match="higher doses.*Kd2 >="):
+            await kg.run_kinetics_fitting(**options)
+        submit.assert_not_called()
     assert saved_results() == before
-    await kg.run_kinetics_fitting(**options, datasets=["wt - imd"])
-    submit.assert_called_once()
+    [row] = (await kg.run_kinetics_fitting(**options, datasets=["wt - imd"]))["datasets"]
+    assert row["fit_status"] == "converged"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("linked", [False, True])
-async def test_automatic_kd2_boundary_matches_pykingenie_initializer(prepared, monkeypatch, linked):
-    # Read the native 1:1 estimate just before the two-site grid search.
+async def test_automatic_kd2_boundary_matches_pykingenie_initializer(prepared, linked):
     reference = deepcopy(prepared.fittings["wt - imd"])
-    estimates = []
-
-    def stop_before_search():
-        estimates.append(reference.Kd)
-        raise StopIteration
-
-    monkeypatch.setattr(reference, "_grid_search_data", stop_before_search)
-    with pytest.raises(StopIteration):
-        reference.fit_two_site_heterogeneous_ligand_assoc_and_disso(shared_smax=linked, Kd1_values=[0.001])
-    maximum = 100 * estimates[0]
-    submit = Mock()
-    monkeypatch.setattr(
-        type(prepared.fittings["wt - imd"]), "fit_two_site_heterogeneous_ligand_assoc_and_disso", submit
-    )
-    options = {"fitting_model": MODEL, "linked_smax": linked}
+    reference.fit_one_site_assoc_and_disso(shared_smax=linked, fixed_t0=True, fit_ktr=False)
+    maximum = 100 * reference.Kd
+    options = {"fitting_model": MODEL, "linked_smax": linked, "structured": True}
     with pytest.raises(ToolError, match="wt - imd.*Kd1 < Kd2"):
         await kg.run_kinetics_fitting(**options, Kd1_values=[maximum])
-    submit.assert_not_called()
-    await kg.run_kinetics_fitting(**options, Kd1_values=[maximum * 0.999])
-    submit.assert_called_once()
-    assert submit.call_args.kwargs["Kd2_values"] is None
+    [row] = (await kg.run_kinetics_fitting(**options, Kd1_values=[maximum * 0.999]))["datasets"]
+    assert row["fit_status"] == "converged"
+    assert row["settings"]["Kd2_values"] is None
 
 
 @pytest.mark.asyncio
