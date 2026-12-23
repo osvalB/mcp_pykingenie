@@ -1,10 +1,15 @@
 """Exercise the two independent fit families on a real Octet selection."""
 
+import json
+
+import numpy as np
+import pandas as pd
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_pykingenie.tools import _exports as exports
 from mcp_pykingenie.tools import _pykingenie as kg
+from mcp_pykingenie.tools._results import json_value
 
 
 @pytest.fixture
@@ -125,3 +130,14 @@ async def test_dissociation_has_no_midpoints_and_both_tools_allow_opt_out(prepar
             assert row.pop("C50 (derived) [µM]") is None
             assert row.pop("C50_surface (derived) [µM]") is None
         assert tool(include_midpoints=False) == rows
+
+
+def test_json_preserves_nested_records_and_missing_values():
+    source = {
+        "table": pd.DataFrame({"Site": [np.int64(1)], "Value": [np.inf]}),
+        "estimates": np.array([np.nan, 2.5]),
+        "absent": pd.NA,
+    }
+    result = json_value(source)
+    assert result == {"table": [{"Site": 1, "Value": None}], "estimates": [None, 2.5], "absent": None}
+    json.dumps(result, allow_nan=False)
