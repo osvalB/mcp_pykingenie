@@ -267,6 +267,10 @@ available. The verdict is ``disabled`` if post-fit QC is off and
 ``not_evaluated`` if it is on but no verdict is available. Generate datasets
 with ``initiate_fitting_datasets`` before calling either tool.
 
+Both fitting tools require a boolean for ``force``. Omit it or pass
+``false`` to respect pre-fit QC. Pass ``true`` only when explicitly asked
+to bypass pre-fit QC. Strings and numbers are rejected before submission.
+
 For a 1:1 kinetic fit, PyKinGenie can also estimate observed association
 rates (``k_obs``). If this calculation raises a warning, the message shows it
 separately for the affected dataset. The fit status and post-fit QC verdict
@@ -359,6 +363,8 @@ Set ``structured=true`` on either fitting tool to see how many curves were
 selected (``selected_curves``) and how many contributed measurements
 (``fitted_curves``). Each completed fit lists omitted trace numbers in
 ``excluded_curves`` (starting at 1) and gives the reasons in ``exclusion_details``.
+The message describes each steady-state exclusion once. The original
+PyKinGenie warning remains available in the dataset's ``warnings`` list.
 Blocked or failed attempts have a null fitted count. Read the same record
 later under ``submission`` in ``get_qc_results``.
 
