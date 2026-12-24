@@ -243,7 +243,8 @@ async def test_missing_endpoints_secondary_roles_and_bound_retries(prepared, mon
         data.loc[1, "95% CI lower"] = np.nan
 
     monkeypatch.setattr(fit, "fit_steady_state_two_site", simulate)
-    await kg.run_steady_state_fitting("two_to_one", fit_sigma=True)
+    # Keep all seven observations so the four-parameter profile can attempt bound retries.
+    await kg.run_steady_state_fitting("two_to_one", fit_sigma=True, force=True)
     report = uncertainty("steady_state", "full")
     assert report["flag"] == "warn"
     sigma = report["diagnostics"]["rss_precision"]["parameters"][1]

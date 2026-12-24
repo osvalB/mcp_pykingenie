@@ -1,7 +1,7 @@
 Surface quality control
 =======================
 
-PyKinGenie 1.2.0 checks whether each dataset can support a fit, whether the
+PyKinGenie 1.2.1 checks whether each dataset can support a fit, whether the
 model describes the observations and how well the data constrain its
 parameters. MCP reports those decisions separately. All three stages start
 enabled.
@@ -40,6 +40,22 @@ Run the packaged Octet example from a project checkout with
 ``uv run python examples/surface_qc.py``. The
 :download:`example script <../examples/surface_qc.py>` uses the same MCP
 tools as an assistant, including reference subtraction and the pre-fit check.
+
+Steady-state exclusions
+-----------------------
+
+With pre-fit QC enabled, only curves with a passing equilibrium check
+enter a steady-state fit. A ``warn`` indicates that the trace did not level
+off. A ``not_evaluated`` flag means the check could not establish equilibrium,
+for example because the signal was too weak. Both are excluded from
+steady-state fitting and saturation checks. Kinetic fits assess eligibility
+independently.
+
+On the bundled Octet sample ``wt - imd`` prepared as above, the default
+steady-state fit uses four of seven traces. The 5.6, 2.4 and 1 nM traces
+remain visible as excluded measurements in ``plot_steady_state``.
+Read ``exclusion_details`` in the submission to see the reason for each
+omission. The kinetic fit still uses all seven traces.
 
 Choose the evidence
 -------------------
@@ -139,7 +155,7 @@ On an enabled stage, omitted settings stay unchanged. An invalid update leaves t
 unchanged. A window such as ``below_baseline_window`` takes two fractions
 of phase duration. For ``posterror``, use ``null`` for ``rss_width_warn``
 or ``rss_width_fail`` to restore the corresponding model-specific limit.
-With PyKinGenie 1.2.0, plain 1:1 fits warn at a 5-fold interval width and
+With PyKinGenie 1.2.1, plain 1:1 fits warn at a 5-fold interval width and
 fail at 20-fold. Other models use 2.5-fold and 12.5-fold.
 
 To disable one stage, pass its name and ``enabled=false`` without settings.

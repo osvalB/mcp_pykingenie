@@ -1581,7 +1581,7 @@ requires-dist = [
     { name = "pre-commit", marker = "extra == 'dev'" },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
-    { name = "pykingenie", specifier = ">=1.2.0" },
+    { name = "pykingenie", specifier = ">=1.2.1" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-asyncio", marker = "extra == 'test'" },
     { name = "scipy", specifier = ">=1.17.1" },
@@ -2533,7 +2533,7 @@ crypto = [
 
 [[package]]
 name = "pykingenie"
-version = "1.2.0"
+version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "kaleido" },
@@ -2547,9 +2547,9 @@ dependencies = [
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "xy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/af/3ae65c812c0a62e9750e371379a935e6cb224844cb24da5318456c3978a5/pykingenie-1.2.0.tar.gz", hash = "sha256:b0110a8443f30f72c5b42c0cb0b085e0a49ac414f6d180d40ac22596acd8faa6", size = 606471, upload-time = "2026-12-23T16:32:26.33Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/45/1a/c4c522827a4eeb927f2e2cb0eaa7b998fad6ed5b6f1ac6971197178faebf/pykingenie-1.2.1.tar.gz", hash = "sha256:69f73eb9ab75771335fc8c8f93e8dfd022224752c8ee1639e3065c483471c2e5", size = 607080, upload-time = "2026-12-23T23:39:06.257Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1f/3b/cd7c57d6616c28320f53ae144a20d08eb10611a199a5b2636606a00d5d59/pykingenie-1.2.0-py3-none-any.whl", hash = "sha256:9c7a6d01449fedee8f3bfe20c333d51ccc6b429e3c970813e796ba98f54042cc", size = 313637, upload-time = "2026-12-23T16:32:25.348Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/d3/ebd41b65ea0d575386590f39666c4a0a255c9c7411de6946d75b2bef8ec4/pykingenie-1.2.1-py3-none-any.whl", hash = "sha256:d5ede47961e4a54a668b3df4a0edb3e57cdfc282b6fb630e1c0d76da261c126d", size = 313685, upload-time = "2026-12-23T23:39:04.879Z" },
 ]
 
 [[package]]

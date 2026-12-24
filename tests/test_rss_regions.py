@@ -102,7 +102,9 @@ async def test_region_error_survives_a_stricter_verdict_without_claiming_continu
 
 @pytest.mark.asyncio
 async def test_connected_profile_needs_no_region_note(prepared):
-    [row] = (await kg.run_steady_state_fitting("two_to_one", structured=True))["datasets"]
+    # The seven-dose control has a resolved, connected profile.
+    [row] = (await kg.run_steady_state_fitting("two_to_one", force=True, structured=True))["datasets"]
+    assert row["fitted_curves"] == 7
     [profile] = kg.get_rss_results("steady_state")
     assert len(profile["intervals"][0]["95% CI regions"]) == 1
     assert "rss_region_notes" not in profile and "rss_region_notes" not in row["posterror"]

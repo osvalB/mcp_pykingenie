@@ -99,19 +99,16 @@ def response(message, reports, structured, *, table_warning=None):
             for reason in row["reasons"]:
                 if reason not in qc["reasons"] and reason not in row["warnings"]:
                     line += f" {reason}"
-        equilibrium_exclusions = []
         if row["exclusion_details"]:
             line += f" Used {row['fitted_curves']} of {row['selected_curves']} curves."
             for entry in row["exclusion_details"]:
                 line += f" Excluded trace {entry['trace']} ({entry['reason']})."
-                if entry["reason"] == "Association did not reach equilibrium":
-                    equilibrium_exclusions.append(str(entry["trace"]))
         lines.append(line)
         for warning in row["warnings"]:
             # PyKinGenie also summarizes these exclusions in a single text warning.
-            if equilibrium_exclusions and warning == (
-                "curves left out of the steady-state fit because they did not reach "
-                f"equilibrium: {', '.join(equilibrium_exclusions)}."
+            if row["exclusion_details"] and warning == (
+                "curves left out of the steady-state fit because equilibrium was not confirmed: "
+                f"{', '.join(map(str, row['excluded_curves']))}."
             ):
                 continue
             lines.append(f"Warning for {row['Dataset']} — {warning}")

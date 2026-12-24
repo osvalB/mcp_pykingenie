@@ -67,12 +67,44 @@ async def test_forced_steady_state_reports_missing_measurements_not_proposed_exc
     fit.assoc_lst[2] = np.full_like(fit.assoc_lst[2], np.nan)
     prepared.set_prefit_qc(equilibrium_max_slope=0.25)
     [outcome] = (await kg.run_steady_state_fitting(force=True, structured=True))["datasets"]
-    assert outcome["prefit"]["excluded_curves"] == [4]
+    assert outcome["prefit"]["excluded_curves"] == [3, 4, 5, 6, 7]
     assert outcome["excluded_curves"] == [3]
     assert outcome["fitted_curves"] == 6
     assert "No finite association" in outcome["exclusion_details"][0]["reason"]
     assert outcome["postfit"] == prepared.postfit_qc_results["wt - imd"]
     assert np.flatnonzero(np.isnan(fit.signal_ss_fit[0])).tolist() == [2]
+
+
+@pytest.mark.asyncio
+async def test_octet_unevaluated_equilibrium_excludes_only_steady_state_points(prepared):
+    with pytest.warns(UserWarning, match="curves left out"):
+        result = await kg.run_steady_state_fitting(structured=True)
+    [steady] = result["datasets"]
+    assert steady["selected_curves"] == 7 and steady["fitted_curves"] == 4
+    assert steady["excluded_curves"] == [5, 6, 7]
+    assert steady["exclusion_details"] == [
+        {"trace": trace, "reason": "Equilibrium could not be evaluated"} for trace in (5, 6, 7)
+    ]
+    assert steady["warnings"][0] not in result["message"]
+    assert "Used 4 of 7 curves" in result["message"]
+    [params] = kg.get_fitting_parameters()
+    assert params["Kd [µM]"] == pytest.approx(0.0190291, rel=1e-4)
+    [kinetic] = (await kg.run_kinetics_fitting(structured=True))["datasets"]
+    assert kinetic["fitted_curves"] == 7 and kinetic["excluded_curves"] == []
+
+
+@pytest.mark.asyncio
+async def test_steady_state_rss_counts_only_passing_observations(prepared):
+    # The four retained doses support a point estimate but no RSS interval for four parameters.
+    with pytest.warns(UserWarning, match="curves left out"):
+        result = await kg.run_steady_state_fitting("two_to_one", fit_sigma=True, structured=True)
+    [row] = result["datasets"]
+    assert row["fitted_curves"] == 4 and row["posterror"]["flag"] == "warn"
+    [profile] = kg.get_rss_results("steady_state")
+    assert len(profile["intervals"]) == 2
+    for interval in profile["intervals"]:
+        assert interval["Lower status"] == interval["Upper status"] == "invalid_reference"
+        assert interval["95% CI lower"] is interval["95% CI upper"] is None
 
 
 @pytest.mark.asyncio
@@ -91,9 +123,9 @@ async def test_steady_state_equilibrium_exclusion_and_blocked_resubmission(prepa
     [saved] = kg.get_qc_results(kind="steady_state", stage="postfit")
     assert saved["submission"]["warnings"] == [warning]
     assert saved["submission"]["postfit"] == outcome["postfit"]
-    assert outcome["excluded_curves"] == [4]
+    assert outcome["excluded_curves"] == [4, 5, 6, 7]
     assert "equilibrium" in outcome["exclusion_details"][0]["reason"]
-    assert outcome["fitted_curves"] == 6
+    assert outcome["fitted_curves"] == 3
     prepared.set_prefit_qc(association_min_points=100000)
     with pytest.warns(UserWarning, match="skipped"):
         [blocked] = (await kg.run_steady_state_fitting(structured=True))["datasets"]
