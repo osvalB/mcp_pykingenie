@@ -25,7 +25,7 @@ def json_value(value):
         value = value.item()
     if isinstance(value, dict):
         return {str(k): json_value(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [json_value(v) for v in value]
     if value is pd.NA or (isinstance(value, float) and not math.isfinite(value)):
         return None

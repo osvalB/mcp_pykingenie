@@ -2,7 +2,6 @@ import os
 from importlib import resources
 from pathlib import Path
 
-
 PACKAGE_NAME = "mcp_pykingenie"
 USER_DATA_DIR_NAME = "user_data_mcp_pykingenie"
 RESULTS_DIR_ENV_VAR = "RESULTS_DIR"

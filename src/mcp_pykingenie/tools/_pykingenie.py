@@ -68,7 +68,7 @@ def _resolve_name(selector, names):
     """Prefer exact names, then allow only one-based positions."""
     if selector in names:
         return selector
-    if isinstance(selector, bool) or not isinstance(selector, (str, int)):
+    if isinstance(selector, bool) or not isinstance(selector, str | int):
         return None
     try:
         position = int(selector)

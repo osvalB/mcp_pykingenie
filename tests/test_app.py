@@ -1,15 +1,15 @@
-from importlib.metadata import version
+import copy
 import importlib
 import json
-import copy
 import re
-from pathlib import Path
 import runpy
 import shutil
 import sys
+import zipfile
+from importlib.metadata import version
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-import zipfile
 
 import numpy as np
 import pandas as pd
@@ -18,24 +18,23 @@ from click.testing import CliRunner
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 from packaging.version import Version
+from pykingenie.surface_exp import SurfaceBasedExperiment
 
 import mcp_pykingenie
-import mcp_pykingenie.server as server
 import mcp_pykingenie.config as config
-import mcp_pykingenie.tools._pykingenie as pykingenie_tools
-import mcp_pykingenie.tools._plotting_xy as plotting_xy_tools
+import mcp_pykingenie.main as main_module
+import mcp_pykingenie.server as server
 import mcp_pykingenie.tools._exports as export_tools
+import mcp_pykingenie.tools._plotting_xy as plotting_xy_tools
+import mcp_pykingenie.tools._pykingenie as pykingenie_tools
 from mcp_pykingenie.main import run_app
 from mcp_pykingenie.mcp import mcp
-import mcp_pykingenie.main as main_module
 from mcp_pykingenie.paths import (
     RESULTS_DIR_ENV_VAR,
     USER_DATA_DIR_NAME,
     get_example_data_root,
     get_user_data_root,
 )
-from pykingenie.surface_exp import SurfaceBasedExperiment
-
 
 MIN_PYKINGENIE_VERSION = Version("1.2.2")
 TEST_DATA_DIR = Path(__file__).parent / "data"
@@ -379,7 +378,7 @@ def test_inter_step_correction():
     non_assoc_idx = assoc_idx + 1
 
     ys_ori = copy.deepcopy(bli.ys.copy())
-    
+
     ys_ori_assoc = ys_ori[0][assoc_idx]
     ys_ori_not_assoc = ys_ori[0][non_assoc_idx]
 
@@ -387,7 +386,7 @@ def test_inter_step_correction():
         experiment_id="1",
         npoints=2,
         in_place=False,  # Change to False to test not in place
-        new_names=True, 
+        new_names=True,
         sensor_names=["A1"]
     )
 
@@ -402,10 +401,10 @@ def test_inter_step_correction():
     assert isinstance(ys_new_assoc, np.ndarray), "The new ys should be a numpy array."
 
     assert not np.array_equal(ys_ori_assoc, ys_new_assoc), "The ASSOC step should have been corrected by the inter-step correction."
-    
+
     ys_new_not_assoc = ys_new[-1][non_assoc_idx]
     assert np.array_equal(ys_ori_not_assoc, ys_new_not_assoc), "The non-ASSOC step should not have been modified by the inter-step correction."
-    
+
 
 
 def test_invalid_experiment_selectors_return_not_found_messages():
@@ -525,7 +524,7 @@ def test_subtract_experiment_with_single_sensor_reference_zeroes_first_trace_onl
     np.testing.assert_allclose(target_experiment.ys[first_sensor_index][0], 0, atol=1e-12)
 
     non_zero_other_traces = []
-    for sensor_name, sensor_traces in zip(target_experiment.sensor_names, target_experiment.ys):
+    for sensor_name, sensor_traces in zip(target_experiment.sensor_names, target_experiment.ys, strict=True):
         if sensor_name == "A1 - A1":
             continue
         sensor_max = max(float(np.max(np.abs(step_trace))) for step_trace in sensor_traces)
@@ -535,8 +534,7 @@ def test_subtract_experiment_with_single_sensor_reference_zeroes_first_trace_onl
 
 
 def test_subtract_experiment_with_reference_missing_first_three_steps_still_yields_zero_traces():
-    """Requirement test: trimming first 3 reference steps should zero only baseline before association, 
-    assoc. & dissociation traces."""
+    """After trimming reference steps, only the interaction and its baseline should be zero."""
     pykingenie_tools.load_octet_example()
     pykingenie_tools.import_octet_experiment(
         str(get_example_data_root() / "test_bli_folder"),
@@ -1303,14 +1301,14 @@ async def test_mcp_server():
         result = await client.call_tool("get_leave_one_out_results")
 
         results = _result_data(result)
-        
+
         df = pd.DataFrame(results)
         assert isinstance(df, pd.DataFrame)
         assert {"Kd [\u00b5M]", "k_off [1/s]", "Name"} <= set(df.columns)
         k_off_mean, k_off_std = map(float, df.loc[0, "k_off [1/s]"].split(" ± "))
         assert k_off_mean - k_off_std <= 0.00235 <= k_off_mean + k_off_std
 
-        
+
 
 @pytest.mark.asyncio
 async def test_mcp_server_average_and_deletion():
@@ -1337,7 +1335,7 @@ async def test_mcp_server_average_and_deletion():
 
         result = await client.call_tool("list_experiment_properties", {
             "variable" : "sensor_names"
-        })  
+        })
 
         n_sensors = _result_data(result)
 
@@ -1352,7 +1350,7 @@ async def test_mcp_server_average_and_deletion():
 
         result = await client.call_tool("list_experiment_properties", {
             "variable" : "sensor_names"
-        })  
+        })
 
         n_sensors = _result_data(result)
 

@@ -28,7 +28,7 @@ def region_notes(table, reasons=()):
         if isinstance(error, str) and error:
             if not any(error in reason for reason in reasons):
                 notes.append(f"{parameter} — 95% RSS regions unresolved. {error}")
-        elif isinstance(regions, (tuple, list)) and len(regions) > 1:
+        elif isinstance(regions, tuple | list) and len(regions) > 1:
             try:
                 ranges = _format_regions(regions)
             except (TypeError, ValueError, OverflowError):
