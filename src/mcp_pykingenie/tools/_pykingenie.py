@@ -748,6 +748,10 @@ def average_sensors(
     """
     Average replicate sensors with matching samples, doses and ligand densities.
 
+    An injection may have a missing dose on every selected sensor, for
+    example when averaging buffer references. The average keeps that dose
+    missing. A missing dose cannot match zero. Fitting requires known doses.
+
     Parameters
     ----------
     experiment_id : str
@@ -834,16 +838,18 @@ def delete_sensors(
     )
 
 @mcp.tool()
-def subtract_experiment(experiment_id: str = '1',
-                        reference_experiment_id: str = '2',
-                        inplace: bool = True) -> str:
+def subtract_experiment(
+    experiment_id: str = "1",
+    reference_experiment_id: str = "2",
+    inplace: bool = True,
+    interpolate_baselines: StrictBool = True,
+) -> str:
     """
     Subtract one surface-based experiment from another sensor by sensor.
 
-    This calls ``SurfaceBasedExperiment.subtract_experiment`` on the selected
-    target experiment. PyKinGenie sorts sensor names alphanumerically and
-    subtracts each matching sensor trace from the reference experiment. Both
-    experiments must have the same number of sensors and compatible time data.
+    PyKinGenie pairs sorted sensor names or uses one reference sensor for
+    all targets. It tries all steps first, then just the interaction steps
+    and their preceding baselines if the preparation protocols differ.
 
     Parameters
     ----------
@@ -854,8 +860,11 @@ def subtract_experiment(experiment_id: str = '1',
         ``experiment_id``.
     inplace : bool
         If True, modifies the target experiment; if False, creates new sensors.
-    only_interaction : bool
-        If True, only subtracts the interaction terms (baseline before association, assoc. & dissociation phases) between sensors.
+    interpolate_baselines : bool
+        Allow linear interpolation of equal-length baselines with timing
+        jitter up to 10% of the smaller median sampling interval. Set False
+        to require matching baseline times within 1e-8 seconds, using
+        elapsed times for interaction-only subtraction.
 
     Returns
     -------
@@ -877,16 +886,24 @@ def subtract_experiment(experiment_id: str = '1',
         raise ToolError("Cannot subtract an experiment from itself in place.")
 
     # Find experiment compatibility
-    compatible, compatibility_type = target_experiment.find_experiments_compatibility(reference_experiment)
+    compatible, compatibility_type = target_experiment.find_experiments_compatibility(
+        reference_experiment, interpolate_baselines=interpolate_baselines
+    )
 
     if not compatible:
-        raise ValueError(
-            f"Experiments '{experiment_name}' and '{reference_experiment_name}' are not compatible: {compatibility_type}"
+        raise ToolError(
+            f"Experiments '{experiment_name}' and '{reference_experiment_name}' are not compatible "
+            f"with interpolate_baselines={interpolate_baselines}. Check sensor counts, steps and sampling times."
         )
 
     only_interaction = compatibility_type == "interaction"
 
-    target_experiment.subtract_experiment(reference_experiment, inplace=inplace, only_interaction=only_interaction)
+    target_experiment.subtract_experiment(
+        reference_experiment,
+        inplace=inplace,
+        only_interaction=only_interaction,
+        interpolate_baselines=interpolate_baselines,
+    )
 
     return (
         f"Experiment '{reference_experiment_name}' subtracted from experiment "
@@ -1275,6 +1292,9 @@ async def run_kinetics_fitting(fitting_model: str = 'one_to_one',
     results are kept.
 
     Each dataset's message includes fit status, post-fit QC and any QC reasons.
+    Dose-order QC checks each Smax group independently. A warning permits
+    fitting. A failure in any group blocks kinetics unless forced. Structured
+    results preserve the comparisons in prefit.dose_order_inversion.groups.
     Uncertainty QC is pending until a separate LOO or RSS calculation runs.
     Review post-fit QC before choosing uncertainty calculations.
 
@@ -1501,6 +1521,36 @@ def get_kinetics_fitting_results(include_midpoints: bool = True) -> list[dict[st
 
 
 @mcp.tool()
+def get_surface_qc_flags(
+    kind: Literal["kinetics", "steady_state"] = "kinetics",
+    datasets: list[str] | None = None,
+    return_details: bool = False,
+) -> dict[str, Any]:
+    """Read current QC flags by SampleID without fitting or calculating uncertainty.
+
+    The summary contains both pre-fit decisions and the selected family's
+    fit_status and overall_qc. Before a fit, pass means eligible only.
+    Steady-state eligibility uses each sample's submitted model, defaulting
+    to one-to-one. Only applicable stage verdicts determine overall_qc.
+
+    Omit datasets for all samples or pass exact names in the desired order.
+    Set return_details=True to include details for curves, phases, Smax
+    groups, parameters and omissions. Unreached checks are absent or null.
+    Use get_qc_results for measurements, reasons and submission history.
+    """
+    if kind not in _qc.KINDS:
+        raise ToolError("Expected kinetics or steady_state.")
+    names = _qc.select_datasets(PY_KINETICS, datasets)
+    if not names:
+        return {"summary": [], "details": []} if return_details else {"summary": []}
+    flags = PY_KINETICS.get_surface_qc_flags(kind, datasets=names, return_details=return_details)
+    if return_details:
+        summary, details = flags
+        return json_value({"summary": summary, "details": details})
+    return json_value({"summary": flags})
+
+
+@mcp.tool()
 def get_qc_results(
     stage: Literal["all", "prefit", "postfit", "posterror"] = "all",
     datasets: list[str] | None = None,
@@ -1529,6 +1579,8 @@ def get_qc_results(
     Pre-fit previews use steady_state_model and fit_sigma. Compare current
     postfit to submission.postfit. Request parameters for bounds, curves
     for nRMSE and dissociation, or full for all evidence and original eligibility.
+    Compare prefit.dose_order_inversion with submission.prefit.dose_order_inversion
+    in the full report to distinguish current and saved Smax group decisions.
     For a fitted dataset, posterror.methods lists the methods contributing
     to the current verdict. Read each calculation's response for its status
     and any reason for skipping it. Missing evidence is not_evaluated.

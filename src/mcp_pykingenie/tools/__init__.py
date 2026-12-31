@@ -1,6 +1,7 @@
 from ._pykingenie import (
     print_data_dir,
     get_qc_results,
+    get_surface_qc_flags,
     calc_rss_errors,
     get_rss_results,
     list_files_in_folder,
@@ -45,6 +46,7 @@ __all__ = [
     "update_qc_config",
     "reset_qc_config",
     "get_qc_results",
+    "get_surface_qc_flags",
     "calc_rss_errors",
     "get_rss_results",
     "print_data_dir",

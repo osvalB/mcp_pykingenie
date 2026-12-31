@@ -34,6 +34,8 @@ def eligibility(data, model, fit_sigma, detail="summary"):
             continue
         if key == "reasons" and isinstance(value, list):
             result[key] = dict.fromkeys(KINDS, " ".join(value))
+        elif key == "dose_order_inversion" and detail not in ("curves", "full"):
+            result[key] = {"flag": value["flag"], "smax_id": value["smax_id"]}
         elif key in ("reasons", "excluded_curves") or detail in ("curves", "full"):
             result[key] = value
     return json_value(result)
@@ -49,7 +51,10 @@ def _submission(data, *, full=False):
     settings.pop("fixed_t0", None)
     row["settings"] = settings
     row["prefit"] = eligibility(
-        row["prefit"], row["model"] if steady else "one_to_one", steady and settings.get("fit_sigma", False)
+        row["prefit"],
+        row["model"] if steady else "one_to_one",
+        steady and settings.get("fit_sigma", False),
+        detail="full",
     )
     for key in ("fit_key", "kind"):
         row.pop(key)
@@ -95,6 +100,10 @@ def response(message, reports, structured, *, table_warning=None):
         if qc["reasons"]:
             line += f" ({', '.join(qc['reasons'])})"
         line += ". " + _uncertainty.uncertainty_message(row["posterror"])
+        if row["kind"] == "kinetics":
+            for group in row["prefit"].get("dose_order_inversion", {}).get("groups", []):
+                if group["flag"] == "warn" or (group["flag"] == "fail" and row["force"]):
+                    line += f" Dose-order QC for Smax group {group['smax_id']} = {group['flag']}."
         if row["force"] or row["fit_status"] != "converged":
             for reason in row["reasons"]:
                 if reason not in qc["reasons"] and reason not in row["warnings"]:

@@ -37,7 +37,7 @@ from mcp_pykingenie.paths import (
 from pykingenie.surface_exp import SurfaceBasedExperiment
 
 
-MIN_PYKINGENIE_VERSION = Version("1.2.1")
+MIN_PYKINGENIE_VERSION = Version("1.2.2")
 TEST_DATA_DIR = Path(__file__).parent / "data"
 
 
@@ -1507,7 +1507,7 @@ async def test_qc_mcp_configuration_reclassification_and_legacy_text(prepared):
 
         tools = {tool.name for tool in (await client.list_tools()).tools}
         assert {
-            "get_qc_config", "update_qc_config", "reset_qc_config", "get_qc_results",
+            "get_qc_config", "update_qc_config", "reset_qc_config", "get_qc_results", "get_surface_qc_flags",
             "calc_rss_errors", "get_rss_results", "check_kinetics_fit_rmse", "check_inter_step_correction",
         } <= tools
         defaults = await call("get_qc_config")

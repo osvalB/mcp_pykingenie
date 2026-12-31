@@ -187,10 +187,19 @@ Once connected through your MCP client, ask your AI assistant to run a flow like
 
 ## Surface quality control
 
-PyKinGenie 1.2.1 or later checks eligibility before fitting and reviews
-converged kinetic and steady-state fits automatically. Use
-`get_qc_results` to inspect the evidence for each dataset. For uncertainty,
-`calc_leave_one_out_errors` measures sensitivity to omitted curves and
+PyKinGenie 1.2.2 or later checks eligibility before fitting and reviews
+converged kinetic and steady-state fits automatically. Start with
+`get_surface_qc_flags` for one row per SampleID. Read `overall_qc` alongside
+`fit_status`. Before fitting, a pass means the sample is eligible.
+Set `return_details=true` for individual flags and use `get_qc_results`
+for measurements, reasons and saved decisions.
+
+Multi-cycle dose-order warnings allow kinetic fitting. A failure in any
+Smax group blocks it. Single-cycle kinetic QC uses the total response
+relative to the cycle baseline. The incremental association error helps
+interpret each injection without affecting the verdict.
+
+For uncertainty, `calc_leave_one_out_errors` measures sensitivity to omitted curves and
 `calc_rss_errors` profiles kinetic confidence intervals. Steady-state fits
 already include RSS profiles. By default, only traces that pass the
 equilibrium check contribute to a steady-state fit. The plot marks
@@ -237,14 +246,14 @@ If you found a bug, please use the [issue tracker][].
 
 If you use `mcp_pykingenie`, please cite it as:
 
-Burastero, O. (2026). `mcp_pykingenie` (Version 1.0) [Computer software].
+Burastero, O. (2026). `mcp_pykingenie` (Version 1.2.2) [Computer software].
 GitHub. https://github.com/osvalB/mcp_pykingenie
 
 ```bibtex
 @software{burastero_2026_mcp_pykingenie,
   author = {Burastero, Osvaldo},
   title = {mcp_pykingenie},
-  version = {1.0},
+  version = {1.2.2},
   year = {2026},
   url = {https://github.com/osvalB/mcp_pykingenie}
 }

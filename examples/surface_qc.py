@@ -71,6 +71,9 @@ async def main():
             return
 
         await report_uncertainty(call, fit["Dataset"])
+        flags = await call("get_surface_qc_flags", kind="kinetics", datasets=[fit["Dataset"]])
+        [summary] = flags["summary"]
+        print(f"{summary['SampleID']} — Fit {summary['fit_status']}. Overall QC — {summary['overall_qc']}.")
 
 
 if __name__ == "__main__":

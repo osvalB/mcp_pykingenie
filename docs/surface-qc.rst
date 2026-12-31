@@ -1,7 +1,7 @@
 Surface quality control
 =======================
 
-PyKinGenie 1.2.1 checks whether each dataset can support a fit, whether the
+PyKinGenie 1.2.2 checks whether each dataset can support a fit, whether the
 model describes the observations and how well the data constrain its
 parameters. MCP reports those decisions separately. All three stages start
 enabled.
@@ -40,6 +40,110 @@ Run the packaged Octet example from a project checkout with
 ``uv run python examples/surface_qc.py``. The
 :download:`example script <../examples/surface_qc.py>` uses the same MCP
 tools as an assistant, including reference subtraction and the pre-fit check.
+
+.. _sample-qc-flags:
+
+Review a batch by SampleID
+--------------------------
+
+Call ``get_surface_qc_flags`` after preparing the datasets. The ``summary``
+list has one row per SampleID, combining its concentrations, replicates
+and Smax groups. The default ``kind`` is ``kinetics``. Pass
+``kind="steady_state"`` for the other family. Omit ``datasets`` for all
+samples or supply exact names in the order you want. The tool uses
+current settings and leaves fitted parameters and saved verdicts intact.
+
+Read ``fit_status`` first. Before a successful fit, a ``pass`` in
+``overall_qc`` means **eligible to fit**. Check for ``converged`` before
+reporting parameters. Inspect ``posterror_qc`` separately to see whether
+uncertainty has been assessed.
+
+* ``prefit_kinetics`` and ``prefit_steady_state`` show both decisions.
+  Steady-state eligibility uses each sample's submitted model and sigma
+  setting, defaulting to a 1:1 model before submission.
+* ``postfit_qc`` appears for converged fits. ``posterror_qc`` appears
+  when uncertainty evidence or an attempt is recorded. A check that no
+  sample reached has no column. Other missing values appear as JSON ``null``.
+* ``overall_qc`` combines stage verdicts for the requested family.
+  A pre-fit block counts as failure even for a forced fit. The priority
+  order is ``fail``, ``warn``, ``not_evaluated``, ``pass``, then ``disabled``.
+  A single failed phase can coexist with an overall pass.
+
+To inspect individual flags on the bundled Octet sample, call
+``get_surface_qc_flags`` with these arguments.
+
+.. code-block:: json
+
+   {
+     "kind": "kinetics",
+     "datasets": ["wt - imd"],
+     "return_details": true
+   }
+
+The additional ``details`` list identifies the ``SampleID``, ``stage``,
+``check``, ``level``, ``item`` and ``flag`` for each curve, phase, group,
+parameter or omission. Rows include ``trace``, ``phase`` and ``role`` where
+applicable. Use ``get_qc_results`` for the underlying measurements and
+saved reasons.
+
+Dose order in multi-cycle data
+------------------------------
+
+PyKinGenie checks early dissociation separately within each Smax group.
+It compares the highest dose with the largest lower dose that meets
+``dose_order_min_concentration_ratio`` (2 by default) and had a lower
+response at the end of association. Single-cycle data and groups without
+a usable comparison receive ``not_evaluated``.
+
+By default, the comparison stops before the high dose loses 70% of its
+observed dissociation drop (``dose_order_loss_fraction=0.70``). If there
+is no net loss, ``dose_order_window_fraction=0.50`` selects the first half
+of the shared time instead. The check compares the median difference
+after allowing for the specified fraction of the absolute lower-dose
+response at each time point.
+
+* A deficit within ``dose_order_response_tolerance`` (12%) passes.
+* An intermediate deficit warns and leaves kinetic fitting eligible
+  if the other checks pass.
+* A deficit reaching ``dose_order_fail_threshold`` (30%) in any group
+  blocks kinetic fitting. The failure threshold must exceed the tolerance.
+
+Enter these settings as fractions in ``update_qc_config(stage="prefit")``.
+The structured preview and current QC summary give the worst evaluated
+``flag`` and the first matching zero-based ``smax_id`` under
+``prefit.dose_order_inversion``. Structured fit submissions also include
+the individual comparisons under ``groups``. After changing thresholds,
+use ``get_qc_results(detail="full")`` to compare the current result with
+``submission.prefit.dose_order_inversion`` at fit time.
+
+.. _kinetic-nrmse:
+
+Read kinetic phase errors
+-------------------------
+
+Use ``check_kinetics_fit_rmse`` or look under ``postfit.nrmse.traces``
+in ``get_qc_results(kind="kinetics", detail="curves")``. For each scored
+phase, ``Normalised RMSE (%)`` equals 100 times the RMSE divided by the
+``Normalisation response``. Check ``Normalisation source`` for the reference.
+
+* **Independent injections** use the association span for both phases.
+* **Single-cycle kinetics** includes signal carried over from earlier
+  injections. Association uses the 95th percentile of absolute distances
+  from the cycle baseline. Dissociation uses the absolute difference
+  between the median of the first three fitted wash readings and that
+  baseline. Each cycle has its own reference.
+
+``Incremental nRMSE (%)`` reports how large the same association error is
+relative to the signal added by that injection. ``Incremental reference``
+identifies the preceding wash tail or the initial association readings.
+For example, an RMSE of 1 on a total response of 50 gives 2%. If this
+injection added 10, the incremental error is 10%. Only the 2% score
+determines the phase flag. The incremental value is null for washes,
+independent injections and increments that fail the signal cutoffs.
+
+The standalone tool reports the worst phase flag. The dataset verdict
+uses the fraction of scored curves that warn or fail, with a default
+threshold of 50%. See ``postfit.checks.nrmse`` for that decision.
 
 Steady-state exclusions
 -----------------------
@@ -155,7 +259,7 @@ On an enabled stage, omitted settings stay unchanged. An invalid update leaves t
 unchanged. A window such as ``below_baseline_window`` takes two fractions
 of phase duration. For ``posterror``, use ``null`` for ``rss_width_warn``
 or ``rss_width_fail`` to restore the corresponding model-specific limit.
-With PyKinGenie 1.2.1, plain 1:1 fits warn at a 5-fold interval width and
+With PyKinGenie 1.2.2, plain 1:1 fits warn at a 5-fold interval width and
 fail at 20-fold. Other models use 2.5-fold and 12.5-fold.
 
 To disable one stage, pass its name and ``enabled=false`` without settings.

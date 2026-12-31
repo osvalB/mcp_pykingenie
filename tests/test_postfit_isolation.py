@@ -24,14 +24,14 @@ async def test_submission_and_reclassification_agree_when_qc_is_unavailable(batc
     classify = getattr(type(batch), method)
     calls = []
 
-    def fail_first(view, *, fitting_names=None):
+    def fail_first(view, *, fitting_names=None, **options):
         names = tuple(view.fittings if fitting_names is None else fitting_names)
         calls.append(names)
         if "wt - imd" in names:
             if failure == "exception":
                 raise ValueError("missing model diagnostic")
             return {}  # PyKinGenie omits a fit with no bounds table.
-        return classify(view, fitting_names=fitting_names)
+        return classify(view, fitting_names=fitting_names, **options)
 
     with monkeypatch.context() as patch:
         patch.setattr(type(batch), method, fail_first)
@@ -78,10 +78,10 @@ async def test_classifier_error_is_local_and_preserves_saved_fits(batch, monkeyp
     method = f"classify_{kind}_fits"
     classify = getattr(type(batch), method)
 
-    def fail_first(view, *, fitting_names=None):
+    def fail_first(view, **options):
         if "wt - imd" in view.fittings:
             raise ValueError("missing model diagnostic")
-        return classify(view)
+        return classify(view, **options)
 
     with monkeypatch.context() as patch:
         patch.setattr(type(batch), method, fail_first)
@@ -118,26 +118,39 @@ async def test_classifier_error_is_local_and_preserves_saved_fits(batch, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["kinetics", "steady_state"])
-async def test_optional_diagnostic_failure_keeps_overall_verdict(batch, monkeypatch, kind):
+async def test_missing_verdict_keeps_independent_diagnostics(batch, monkeypatch, kind):
     submit = kg.run_kinetics_fitting if kind == "kinetics" else kg.run_steady_state_fitting
     await submit()
     before, other = kg.get_qc_results(kind=kind, stage="postfit", detail="full")
-    bounds = type(batch).check_parameter_bounds
+    method = f"classify_{kind}_fits"
+    classify = getattr(type(batch), method)
 
-    def fail_detail(view, **options):
-        # The native classifier requests bounds with an explicit selection.
-        if "_fitting_names" not in options and "wt - imd" in view.fittings:
-            raise RuntimeError("bounds table unavailable")
-        return bounds(view, **options)
+    def missing(view, **options):
+        if "wt - imd" in view.fittings:
+            return {}
+        return classify(view, **options)
 
-    monkeypatch.setattr(type(batch), "check_parameter_bounds", fail_detail)
+    monkeypatch.setattr(type(batch), method, missing)
     first, second = kg.get_qc_results(kind=kind, stage="postfit", detail="full")
     assert second == other
-    failed = first["postfit"].pop("bounds")
-    assert failed["flag"] == "not_evaluated"
-    assert "bounds table unavailable" in failed["reasons"][0]
-    del before["postfit"]["bounds"]
-    assert first == before
+    assert first["postfit"]["flag"] == "not_evaluated"
+    assert first["submission"] == before["submission"]
+    assert first["postfit"]["bounds"]["flag"] == before["postfit"]["bounds"]["flag"]
+    assert first["postfit"]["nrmse"] == before["postfit"]["nrmse"]
+    if kind == "kinetics":
+        assert first["postfit"]["dissociation"] == before["postfit"]["dissociation"]
+
+    # A fallback diagnostic can also fail. The other evidence and the
+    # verdict saved at submission must still be available.
+    def unavailable(view, **options):
+        raise RuntimeError("bounds table unavailable")
+
+    monkeypatch.setattr(type(batch), "check_parameter_bounds", unavailable)
+    [partial] = kg.get_qc_results(kind=kind, stage="postfit", datasets=["wt - imd"], detail="full")
+    bounds = partial["postfit"].pop("bounds")
+    assert bounds["flag"] == "not_evaluated" and "bounds table unavailable" in bounds["reasons"][0]
+    del first["postfit"]["bounds"]
+    assert partial == first
 
 
 @pytest.mark.asyncio

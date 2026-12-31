@@ -94,8 +94,7 @@ async def test_carterra_single_cycle_global_smax_with_tools_only():
         })
         [outcome] = result["datasets"]
         assert outcome["fit_status"] == "converged"
-        assert outcome["postfit"]["flag"] == "warn"
-        assert outcome["postfit"]["reasons"]
+        assert outcome["postfit"] == {"flag": "pass", "reasons": []}
         [params] = await call("get_kinetics_fitting_results")
         assert params["Kd [µM]"] == pytest.approx(REFERENCE_KD_UM, rel=1e-3)
         assert params["k_off [1/s]"] == pytest.approx(REFERENCE_KOFF, rel=1e-3)
@@ -113,7 +112,19 @@ async def test_carterra_single_cycle_global_smax_with_tools_only():
             assert interval["Lower status"] == interval["Upper status"] == "resolved"
             assert interval["95% CI lower"] <= params[interval["Parameter"]] <= interval["95% CI upper"]
         [report] = await call("get_qc_results", {"kind": "kinetics", "detail": "full"})
-        assert report["postfit"]["flag"] == "warn"
+        assert report["postfit"]["flag"] == report["postfit"]["checks"]["nrmse"] == "pass"
+        [diagnostic] = await call("check_kinetics_fit_rmse")
+        traces = diagnostic["Traces"]
+        assert traces == report["postfit"]["nrmse"]["traces"]
+        # Trace 10 adds little signal to the previous injections. Only the
+        # total response relative to the cycle baseline determines its flag.
+        association, wash = [row for row in traces if row["Trace"] == 10]
+        assert "recorded baseline" in association["Normalisation source"]
+        assert "recorded baseline" in wash["Normalisation source"]
+        assert association["Normalised RMSE (%)"] == pytest.approx(6.09, abs=0.02)
+        assert association["Incremental nRMSE (%)"] == pytest.approx(12.12, abs=0.02)
+        assert association["Flag"] == "warn"
+        assert wash["Flag"] == "pass" and wash["Incremental nRMSE (%)"] is None
         assert report["posterror"]["flag"] == "pass"
         assert set(report["posterror"]["checks"]) == {"loo_coverage", "loo_robustness", "loo_influence", "rss_precision"}
         assert len(report["posterror"]["omissions"]) == 13

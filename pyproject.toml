@@ -4,7 +4,7 @@ requires = [ "hatchling" ]
 
 [project]
 name = "mcp_pykingenie"
-version = "1.2.1"
+version = "1.2.2"
 description = "MCP_PYKINGENIE is a MCP server that provides tools for the analysis of binding kinetics data."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -33,7 +33,7 @@ dependencies = [
   "plotly>=6.6.0",
   "pydantic>=2,<3",
   "pydantic-settings>=2.15.0",
-  "pykingenie>=1.2.1",
+  "pykingenie>=1.2.2",
   "scipy>=1.17.1",
 ]
 optional-dependencies.dev = [

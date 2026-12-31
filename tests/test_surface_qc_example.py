@@ -24,6 +24,7 @@ async def test_example_reports_both_calculations_and_combined_verdict(capsys):
     assert "LOO — completed." in output
     assert "RSS — completed." in output
     assert "Uncertainty QC — pass. Based on LOO and RSS." in output
+    assert "wt - imd — Fit converged. Overall QC — pass." in output
 
 
 @pytest.mark.asyncio
