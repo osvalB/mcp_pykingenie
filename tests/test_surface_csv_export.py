@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_pykingenie.mcp import mcp
 from mcp_pykingenie.tools import _pykingenie as kg
+from mcp_pykingenie.tools import check_kinetics_fit_rmse
 from mcp_pykingenie.tools import export_kingenie_surface_csv as export_csv
 
 DATA = Path(__file__).parent / "data"
@@ -143,7 +144,40 @@ async def test_carterra_refit_with_recorded_phase_timing(use_all):
     fresh.add_fitting(restored, "AE.A244")
     fresh.submit_kinetics_fitting(shared_smax=True)
     assert restored.initial_state_traces == original.initial_state_traces
+    assert restored.cycle_baselines == original.cycle_baselines
     np.testing.assert_array_equal(restored.params, original.params)
+
+
+@pytest.mark.asyncio
+async def test_cycle_baseline_survives_csv_without_the_final_wash():
+    folder = DATA / "carterra_single_cycle"
+    kg.import_binding_data(
+        str(folder / "carterra_rows.csv"),
+        info_sheet=str(folder / "Example Data Info Sheet - Carterra.xlsx"),
+        single_cycle=True,
+        exp_name="original",
+    )
+    kg.align_association()
+    rows = kg.obtain_sample_info_table()
+    for row in rows:
+        row["Select"] = True
+    rows[-1]["Select"] = False
+    kg.initiate_fitting_datasets(rows)
+    original = kg.PY_KINETICS.fittings["AE.A244"]
+    assert not any(original.dissociation_baselines)
+    assert all(recorded for _, recorded in original.cycle_baselines)
+    await kg.run_kinetics_fitting(linked_smax=True)
+    diagnostics = check_kinetics_fit_rmse()
+    assert len(diagnostics[0]["Traces"]) == 2 * (len(rows) - 1)
+    [record] = export_csv()
+    kg.delete_experiment("original")
+    kg.import_binding_data(record["path"], exp_name="restored")
+    kg.initiate_fitting_datasets()
+    restored = kg.PY_KINETICS.fittings["AE.A244"]
+    assert restored.cycle_baselines == original.cycle_baselines
+    assert restored.dissociation_baselines == original.dissociation_baselines
+    await kg.run_kinetics_fitting(linked_smax=True)
+    assert check_kinetics_fit_rmse() == diagnostics
 
 
 def test_multiple_datasets_get_distinct_safe_files(octet):

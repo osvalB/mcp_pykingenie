@@ -22,7 +22,9 @@ The typical workflow for surface-based binding kinetics analysis is:
 7. Fit eligible datasets and review convergence and post-fit quality separately.
 8. Plot the curves and inspect the uncertainty evidence for the fitted parameters.
 
-See :doc:`surface-qc` for configuration and interpretation.
+For a batch, use ``get_surface_qc_flags`` to review the fit status and
+overall QC for each SampleID. See :doc:`surface-qc` for configuration and
+interpretation.
 
 Importing Data
 --------------
@@ -104,7 +106,7 @@ Citation
 
 If you use ``mcp_pykingenie``, please cite it as:
 
-Burastero, O. (2026). ``mcp_pykingenie`` (Version 1.0) [Computer software].
+Burastero, O. (2026). ``mcp_pykingenie`` (Version 1.2.2) [Computer software].
 GitHub. https://github.com/osvalB/mcp_pykingenie
 
 .. code-block:: bibtex
@@ -112,7 +114,7 @@ GitHub. https://github.com/osvalB/mcp_pykingenie
    @software{burastero_2026_mcp_pykingenie,
      author = {Burastero, Osvaldo},
      title = {mcp_pykingenie},
-     version = {1.0},
+     version = {1.2.2},
      year = {2026},
      url = {https://github.com/osvalB/mcp_pykingenie}
    }

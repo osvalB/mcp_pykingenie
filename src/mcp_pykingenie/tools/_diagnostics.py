@@ -86,6 +86,12 @@ def check_kinetics_fit_rmse(
     Omit thresholds to use current settings. Explicit null for fail_threshold_percent
     keeps warnings only. The worst phase flag here can differ from the aggregate
     fit verdict in get_qc_results, which accounts for the fraction of flagged curves.
+
+    Read Normalisation response and Normalisation source for each phase.
+    Single-cycle kinetics uses total signal above the cycle baseline, including
+    carryover. Incremental nRMSE (%) describes the added association signal
+    and never changes QC flags. Independent injections use the association
+    span for both phases. Unscored percentages are null.
     """
     view = kg.family_view(kg.PY_KINETICS, "kinetics")
     if not view.fittings:

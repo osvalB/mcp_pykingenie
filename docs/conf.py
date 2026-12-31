@@ -74,4 +74,5 @@ pygments_style = "sphinx"
 
 
 def setup(app):
+    """Load the project's custom Sphinx styles."""
     app.add_css_file("css/custom.css")

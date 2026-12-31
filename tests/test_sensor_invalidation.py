@@ -226,3 +226,44 @@ def test_default_average_rejects_mixed_doses_without_invalidating_fits(experimen
         kg.average_sensors("first")
     assert "average" not in kg.PY_KINETICS.experiments["first"].sensor_names
     assert kg.PY_KINETICS.fittings["first"] is first
+
+
+def test_reference_average_preserves_missing_doses_and_distinguishes_zero():
+    kg.load_octet_example()
+    exp = kg.PY_KINETICS.experiments["Example Experiment"]
+    table = exp.ligand_conc_df
+    table.loc[table.Sensor == "G1", "Concentration_micromolar"] = np.nan
+    with pytest.raises(ToolError, match="Different concentrations"):
+        kg.average_sensors(list_of_sensor_names=["G1", "H1"])
+    assert "average" not in exp.sensor_names
+
+    table.loc[table.Sensor == "H1", "Concentration_micromolar"] = np.nan
+    kg.average_sensors(list_of_sensor_names=["G1", "H1"])
+    rows = [row for row in kg.obtain_sample_info_table() if row["Sensor"] == "average"]
+    assert rows and all(row["[Analyte] (μM)"] is None for row in rows)
+    with pytest.raises(ToolError, match="analyte concentration"):
+        kg.initiate_fitting_datasets([dict(rows[0], Select=True)])
+    kg.subtract_reference(list_of_sensor_names=["A1"], reference_sensor="average")
+    assert "A1 - average" in exp.sensor_names
+
+
+@pytest.mark.asyncio
+async def test_baseline_interpolation_can_be_disabled_before_subtraction(experiments):
+    kg.initiate_fitting_datasets(experiments)
+    target, reference = (kg.PY_KINETICS.experiments[name] for name in ("first", "second"))
+    baseline = target.df_steps.index[target.df_steps.Type == "ASSOC"][0] - 1
+    x = target.xs[0][baseline].astype(float)
+    jittered = x.copy()
+    jittered[5] += 0.005
+    reference.xs[0][baseline] = jittered
+    reference.ys[0][baseline] = jittered - x[0]
+    target.ys[0][baseline] = x - x[0] + 1
+    async with Client(mcp) as client:
+        strict = await client.call_tool("subtract_experiment", {"interpolate_baselines": False})
+        assert strict.is_error and "not compatible" in strict.content[0].text
+        np.testing.assert_array_equal(target.ys[0][baseline], x - x[0] + 1)
+        assert kg.PY_KINETICS.fittings_names == ["first", "second"]
+        result = await client.call_tool("subtract_experiment", {})
+        assert not result.is_error, result.content
+        np.testing.assert_allclose(target.ys[0][baseline], 1, atol=1e-10)
+        assert kg.PY_KINETICS.fittings_names == ["second"]

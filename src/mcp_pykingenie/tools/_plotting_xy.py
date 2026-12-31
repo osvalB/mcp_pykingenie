@@ -18,8 +18,9 @@ import pandas as pd
 from mcp.server.mcpserver.exceptions import ToolError
 from pykingenie.utils import plotting_xy
 
-from ..mcp import mcp
-from ..server import AXIS_CONFIG, LAYOUT_CONFIG, LEGEND_CONFIG, PLOT_CONFIG, TRACE_CONFIG
+from mcp_pykingenie.mcp import mcp
+from mcp_pykingenie.server import AXIS_CONFIG, LAYOUT_CONFIG, LEGEND_CONFIG, PLOT_CONFIG, TRACE_CONFIG
+
 from . import _pykingenie as kg
 
 XY_IMAGE_FORMATS = {"png", "jpeg", "jpg", "webp", "svg", "pdf"}

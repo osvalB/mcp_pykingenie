@@ -44,8 +44,9 @@ Import Notes
    for Carterra, ``top_concentration`` and ``dilution_factor``) and
    ``sample_id``, or an ``info_sheet`` that supplies them. Set
    ``single_cycle=True`` for single-cycle kinetics. Missing concentrations
-   import as NaN with a warning and can be set later in the
-   ``obtain_sample_info_table`` table.
+   appear as JSON ``null`` in ``obtain_sample_info_table``. Fill in known doses
+   before fitting. Octet records with both concentration fields set to
+   ``-1`` have a missing dose. Explicit zero remains a known zero dose.
 
 ``import_octet_experiment``
    Pass a folder path. The folder should contain the Octet ``.frd`` files and
@@ -189,15 +190,34 @@ previous results.
    * - ``subtract_reference``
      - Subtract a reference sensor from other sensors.
    * - ``subtract_experiment``
-     - Subtract one surface-based experiment from another sensor by sensor.
+     - Subtract paired sensors or one common reference. Set ``interpolate_baselines=false`` to require matching baseline times.
    * - ``subtract_sensor_columns``
      - Subtract paired sensor columns within one surface-based experiment.
    * - ``inter_step_correction``
      - Align the association and dissociation endpoints over the requested number of points.
    * - ``average_sensors``
-     - Average replicate sensors with compatible sample and concentration metadata.
+     - Average sensors with matching samples and ligand densities. At each injection, doses must agree or all be missing.
    * - ``delete_sensors``
      - Delete selected sensor traces from an experiment.
+
+Reference sensors and baseline timing
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For buffer references with unset concentrations, use ``average_sensors``
+and pass the resulting sensor name to ``subtract_reference``. The mean
+retains a missing dose wherever every selected sensor lacks a dose.
+Mixing a missing dose with a known value, including zero, stops averaging.
+
+``subtract_experiment`` first checks whether all steps match. If necessary,
+it compares the interaction steps and their preceding baselines using
+elapsed times. By default, ``interpolate_baselines=true`` allows linear
+interpolation when paired baselines have the same number of readings
+and timing differences stay within 10% of the smaller median sampling
+interval. For example, a 0.2 s interval allows up to 0.02 s of jitter.
+Overlap and gap checks still apply. Set the option to ``false`` to require
+baseline times to match within 1e-8 s. The same option applies to the
+compatibility check and the subtraction. Other phases retain their usual
+timing rules. Incompatible experiments leave the target and its fits intact.
 
 XY Plotting
 -----------
@@ -276,6 +296,8 @@ The three stages are ``prefit``, ``postfit`` and ``posterror``.
      - Change fields or toggle a stage on the current analyzer.
    * - ``reset_qc_config``
      - Restore PyKinGenie defaults for a single stage or all stages.
+   * - ``get_surface_qc_flags``
+     - Return a ``summary`` row per SampleID for ``kinetics`` or ``steady_state``. Set ``return_details=true`` for individual flags. See :ref:`sample-qc-flags`.
    * - ``get_qc_results``
      - Review eligibility, fit outcomes and uncertainty by stage, dataset and fit family. Supports summary, parameter, curve and full detail.
    * - ``calc_rss_errors``
@@ -283,7 +305,7 @@ The three stages are ``prefit``, ``postfit`` and ``posterror``.
    * - ``get_rss_results``
      - Read saved intervals, confidence regions, endpoint statuses, failure reasons and retry factors.
    * - ``check_kinetics_fit_rmse``
-     - Inspect individual kinetic phases and flagged traces. Use the combined classifier for overall fit quality.
+     - Inspect phase errors, normalisation responses and flagged traces. Single-cycle association rows also report :ref:`incremental nRMSE <kinetic-nrmse>`.
    * - ``check_inter_step_correction``
      - Inspect jumps between measured phases independently of fit QC. For corrected traces pass the same ``correction_npoints`` used for correction.
 
@@ -445,8 +467,11 @@ QC. This field is null when PyKinGenie recorded no verdict. Later checks
 can change ``postfit`` while both saved values stay unchanged.
 With ``include_qc=true``,
 ``get_fitting_parameters`` includes the same reason in ``QC.postfit_reasons``.
-If only a detailed diagnostic fails, check its own ``flag`` and ``reasons``,
-for example ``postfit.bounds.reasons``. The overall verdict still applies.
+Detailed reports include ``postfit.checks`` when the classifier returns
+its component decisions. If the combined verdict is unavailable, review
+the independent diagnostics that PyKinGenie could still evaluate. A failed
+diagnostic has its own ``flag`` and ``reasons``, for example
+``postfit.bounds.reasons``.
 
 The structured response includes the applicable fit options in ``settings``.
 For example, a joint 1:1 fit records ``fitting_region``, ``linked_smax``,
@@ -566,7 +591,9 @@ for collisions. A single legacy simulation keeps its ``simulation`` lookup.
 Conflicting trims require a shared trim or separate sample IDs.
 
 Keep the first-row ``KineticsFitter_options`` field. It restores timing,
-occupancy restarts and QC baselines. After an omitted injection, the fitter
+occupancy restarts and QC baselines. For single-cycle data, PyKinGenie
+preserves the original cycle reference for nRMSE even when the final
+wash is excluded. After an omitted injection, the fitter
 estimates the starting occupancy at the next retained reading.
 ``Analyte_concentration_micromolar_constant`` is zero during dissociation.
 Use ``Injection_concentration_micromolar`` for the dose across both phases.

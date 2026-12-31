@@ -1,42 +1,41 @@
-from ._pykingenie import (
-    print_data_dir,
-    get_qc_results,
-    calc_rss_errors,
-    get_rss_results,
-    list_files_in_folder,
-    #import_kingenie_surface_csv,
-    import_octet_experiment,
-    import_gator_experiment,
-    import_binding_data,
-    detect_data_format,
-    read_info_sheet,
-    delete_experiment,
-    load_octet_example,
-    get_legends_table,
-)
-from ._plotting_xy import (
-    get_xy_plot_configs,
-    reset_xy_plot_configs,
-    update_xy_plot_config,
-    update_xy_axis_config,
-    update_xy_layout_config,
-    update_xy_legend_config,
-    update_xy_trace_config,
-    plot_sample_plate_info,
-    plot_traces_with_all_steps,
-    plot_steady_state,
-    plot_kinetic_traces,
-    plot_steady_state_residuals,
-    plot_kinetics_residuals,
-)
-from ._surface_csv import export_kingenie_surface_csv
+from ._diagnostics import check_inter_step_correction, check_kinetics_fit_rmse
 from ._exports import (
     get_export_availability,
     get_export_data,
 )
-
-from ._diagnostics import check_inter_step_correction, check_kinetics_fit_rmse
+from ._plotting_xy import (
+    get_xy_plot_configs,
+    plot_kinetic_traces,
+    plot_kinetics_residuals,
+    plot_sample_plate_info,
+    plot_steady_state,
+    plot_steady_state_residuals,
+    plot_traces_with_all_steps,
+    reset_xy_plot_configs,
+    update_xy_axis_config,
+    update_xy_layout_config,
+    update_xy_legend_config,
+    update_xy_plot_config,
+    update_xy_trace_config,
+)
+from ._pykingenie import (
+    calc_rss_errors,
+    delete_experiment,
+    detect_data_format,
+    get_legends_table,
+    get_qc_results,
+    get_rss_results,
+    get_surface_qc_flags,
+    import_binding_data,
+    import_gator_experiment,
+    import_octet_experiment,
+    list_files_in_folder,
+    load_octet_example,
+    print_data_dir,
+    read_info_sheet,
+)
 from ._qc_config import get_qc_config, reset_qc_config, update_qc_config
+from ._surface_csv import export_kingenie_surface_csv
 
 __all__ = [
     "check_inter_step_correction",
@@ -45,6 +44,7 @@ __all__ = [
     "update_qc_config",
     "reset_qc_config",
     "get_qc_results",
+    "get_surface_qc_flags",
     "calc_rss_errors",
     "get_rss_results",
     "print_data_dir",
